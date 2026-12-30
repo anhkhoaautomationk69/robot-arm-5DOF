@@ -147,15 +147,15 @@ $$
 
 ## Euler ZYX
 
-Với $r_{ij}$ là phần tử của ${}^{0}R_{4}$ và $r_{11}^2+r_{21}^2>0$, ba góc theo thứ tự yaw, pitch, roll là
+Với $r_{ij}$ là phần tử hàng $i$, cột $j$ của ma trận quay từ hệ 4 về hệ 0, dùng phép nhân $R = R_z(\psi) R_y(\theta) R_x(\phi)$ trên vectơ cột. Các công thức dưới đây dùng độ và áp dụng khi $r_{11}^2 + r_{21}^2 > 0$.
 
-$$
-\begin{aligned}
-\psi &= \operatorname{atan2}(r_{21},r_{11})\\
-\theta &= \operatorname{atan2}(-r_{31},\sqrt{r_{11}^2+r_{21}^2})\\
-\phi &= \operatorname{atan2}(r_{32},r_{33})
-\end{aligned}
-$$
+| Góc | Công thức MATLAB | Home (°) |
+|---|---|---:|
+| Yaw $\psi$ | `atan2d(r21, r11)` | 90.08928380 |
+| Pitch $\theta$ | `atan2d(-r31, hypot(r11, r21))` | −2.02450092 |
+| Roll $\phi$ | `atan2d(r32, r33)` | 87.47427179 |
+
+Tại điểm kỳ dị (pitch bằng ±90°), yaw và roll không xác định riêng rẽ. Roll Euler mô tả hướng hệ 4 trong hệ đế, khác với góc khớp q4.
 
 ## Home
 

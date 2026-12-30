@@ -52,6 +52,21 @@ f=Fake()
 try:cycle(lambda:before,cfg,f)
 except RuntimeError as e:assert 'limit' in str(e) and f.count==2
 else:raise AssertionError()
+# Two old centres cannot be matched to one new detection.
+refs=[('RED',130.,-60.),('RED',135.2,-60.)]
+shift=[('RED',132.6,-60.),('RED',180.,-60.)]
+assert stable([refs]*7) and stable([shift]*7)
+assert not same(refs,shift) and not same(shift,refs)
+assert same(refs,refs[::-1]) and same([],[])
+assert verify(refs,shift,refs[0],dst)=='uncertain'
+f=Fake()
+try:
+    cycle(iter([refs,shift]).__next__,cfg,f)
+except ValueError as e:
+    assert 'Scene changed' in str(e) and f.count==0
+else:
+    raise AssertionError('Shared detection accepted before motion')
+print('PASS one-to-one scene matching and pre-motion cancellation')
 print('PASS RANSAC, holdout, HSV, stability, ranking, occupancy, verification, retry cap')
 if len(sys.argv)>1:
     class Host(Link):

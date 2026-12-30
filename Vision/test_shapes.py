@@ -5,6 +5,7 @@ import numpy as np
 from sorter import detect,stable,choose,ROOT
 
 cfg=json.loads((ROOT/'station.json').read_text(encoding='utf-8-sig'))
+cfg['grip']['RED']=16  # synthetic fixture only
 K=np.array([[900.,0,640],[0,900.,360],[0,0,1]])
 cal=dict(K=K,D=np.zeros(5),H=np.array([[.2,0,32],[0,-.2,12],[0,0,1.]]),
          hull=np.float32([[40,-120],[280,-120],[280,0],[40,0]]))
@@ -39,7 +40,11 @@ for shape,kind in [('CIRCLE','circle'),('TRIANGLE','triangle'),('UNKNOWN','unkno
 scene,obj=run(image('circle'))
 assert obj['unit']=='mm' and abs(obj['diameter']-16)<.5
 assert obj['z_config']==cfg['object_top']
-assert stable([scene]*7)
+assert scene is None and obj['status']=='TOO SMALL'
+larger=image('circle')
+cv.circle(larger,(640,360),45,(0,0,255),-1)
+scene,obj=run(larger)
+assert scene and stable([scene]*7)
 class Stub:
     def cost(self,task,boxes): return 2
 task=choose(scene,cfg,Stub())[1].split()
@@ -55,8 +60,7 @@ pix=np.float32([[589,310],[690,310],[725,420],[554,420]])
 xy=np.float32([[154,-54],[166,-54],[166,-66],[154,-66]])
 frame=np.zeros((720,1280,3),np.uint8)
 cv.fillPoly(frame,[pix.astype(np.int32)],(255,0,0))
-scene,obj=run(frame,dict(cal,H=cv.getPerspectiveTransform(pix,xy)))
+scene,obj=run(frame,dict(cal,H=cv.getPerspectiveTransform(pix,xy)),strict=False)
 assert obj['shape']=='SQUARE' and abs(obj['width']-12)<.4
 assert scene[0][0]=='BLUE' and np.linalg.norm(np.array(scene[0][1:])-[160,-60])<.2
 print('PASS shapes, colour, calibrated size and centroid, XYZ, guard conditions, perspective')
-

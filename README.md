@@ -18,11 +18,11 @@ Cánh tay 4 khớp quay và một servo kẹp thanh răng. Ba MG996R điều khi
 
 | Nội dung | Mở từ thư mục gốc |
 |---|---|
-| SolidWorks 2024 | [Isometric](images/isometric.png) · [Ảnh chụp bản lắp](robot_arm/) |
-| MATLAB | [Hàm động học](kinematics/) và [ma trận PNG](kinematics/matrices/). Chạy các lệnh bên dưới |
+| SolidWorks 2024 | [Isometric](images/isometric.png) · [Hệ trục](DH_table/Robot5_Frames.png) · [Bảng DH](DH_table/Robot5_DH.png) |
+| MATLAB | [Hàm động học](kinematics/) và [ma trận PNG](kinematics/Kinematics_Matrix/). Chạy các lệnh bên dưới |
 | PCB V2.3 | [Sơ đồ nguyên lý và sơ đồ khối](wiring%20diagram/). J1 là nguồn. M1–M5 nằm trên J2 |
 | STM32 | Import [RobotArm_4DOF](stm32%20cubeide/RobotArm_4DOF/) bằng Existing Projects into Workspace. [File BIN](stm32%20cubeide/firmware/RobotArm_4DOF.bin) dùng địa chỉ 0x08000000 trên F411CE |
-| Webcam | [Hướng dẫn Sort6](stm32%20cubeide/RobotArm_4DOF/Vision/Huong_dan_Sort6.md) và [bàn cờ A4](stm32%20cubeide/RobotArm_4DOF/Vision/Camera_A4_20mm.pdf) |
+| Webcam | [Hướng dẫn Sort6](Vision/Huong_dan_Sort6.md) và [bàn cờ A4](Vision/Camera_A4_20mm.pdf) |
 | Kiểm thử | [Mã C giả lập và nhật ký](Tests/). Các bài thử Python nằm trong Vision |
 
 ## Hệ trục và động học
@@ -47,23 +47,11 @@ J biến đổi vận tốc khớp rad/s sang tốc độ dài mm/s và tốc đ
 
 ## Ma trận MATLAB tại Home
 
-Hàm `export_robot5_matrices` in từng phần tử của ma trận tổng quát rồi in giá trị tại Home trong Command Window. [Xem ma trận DH chuẩn và toàn bộ công thức](kinematics/Matrices.md). Cửa sổ Robot 5 trong MATLAB xếp hai chỉ số nhỏ sát bên phải ký hiệu, ví dụ $T^{0}_{4}$. Command Window dùng nhãn một dòng. Có thể tải [Home.html](kinematics/Home.html) và mở bằng trình duyệt để xem ngoại tuyến. [Xem bản in MATLAB](kinematics/Home.txt). $T^{0}_{\mathrm{TCP}}$ và $J^{0}_{\mathrm{TCP}}$ đã tính độ lệch tâm kẹp. T4_TCP và Jt chỉ có trong bộ ảnh tham khảo. Chạy riêng `test_robot5` nếu cần kiểm thử nhiều tư thế.
+[Mã MATLAB](kinematics/export_robot5_matrices.m) in công thức và kết quả trong Command Window. Xem [bảng DH và ma trận](kinematics/Matrices.md) hoặc [các ảnh chụp kết quả](kinematics/Kinematics_Matrix/).
 
-Với q = [0, 0, 0, 0]° và g = 0°, tâm kẹp trong hệ đế là **[133.117189, 14.999981, 228.719683] mm**. Servo kẹp thay đổi khe hở, không tạo thêm cột trong Jacobian của tâm kẹp.
+Tại Home, gốc hệ 4 ở **[133.117189, 15.000031, 228.719680] mm**. Ma trận J trong bản in được tính tại gốc này. Firmware và hàm robot_arm_jacobian tính tại tâm kẹp sau khi cộng độ lệch trong hệ 4, được **[133.117189, 14.999981, 228.719683] mm**. Hai điểm có cùng hướng.
 
-- [Rotation R](kinematics/matrices/rotation.png)
-- [Transformation T](kinematics/matrices/transformation.png)
-- [Biến đổi từng khâu A₁–A₄](kinematics/matrices/link_transformations.png)
-- [Biến đổi từ đế đến từng khâu](kinematics/matrices/base_to_links.png)
-- [Từ khâu 4 đến TCP](kinematics/matrices/tool.png)
-- [Jacobian hình học 6×4](kinematics/matrices/jacobian.png)
-- [Jacobian tổng quát J(q)](kinematics/matrices/jacobian_general.png)
-- [Jacobian tác vụ 4×4](kinematics/matrices/task_jacobian.png)
-- [Euler ZYX](kinematics/matrices/euler_zyx.png)
-
-**Euler ZYX** dùng R = Rz(yaw) Ry(pitch) Rx(roll) với vectơ cột. Tại Home, ba góc lần lượt là 90.089284°, −2.024501° và 87.474272°. Cả ZYX và ZYZ đều khôi phục R với sai số Frobenius dưới 3×10⁻¹⁶. Hệ số |cos(pitch)| của ZYX bằng 0.9994, nhỉnh hơn |sin(β)| của ZYZ bằng 0.9990. Cả hai đều xa điểm kỳ dị tại Home. Roll Euler khác góc khớp q4.
-
-[Xem toàn bộ ảnh và ký hiệu](kinematics/matrices/) · [Dữ liệu chưa làm tròn](kinematics/matrices/home.mat) · [Mã MATLAB tại Home](kinematics/export_robot5_matrices.m)
+[**Euler ZYX**](kinematics/Matrices.md#euler-zyx) tại Home lần lượt là 90.089284°, −2.024501° và 87.474272°. Góc roll Euler khác góc khớp q4.
 
 ## Mô hình và giới hạn thực tế
 

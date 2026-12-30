@@ -4,16 +4,35 @@
 
 ## 1. Xem ảnh trước khi kết nối robot
 
-Mở PowerShell tại thư mục gốc của repo. Chỉ tạo môi trường và cài các thư viện ở lần đầu.
+Trong PowerShell, vào thư mục Vision. Môi trường .venv đã cài sẵn trên máy này. Khi chuyển sang máy khác cần tạo lại bằng python -m venv .venv rồi chạy .\.venv\Scripts\python.exe -m pip install -r requirements.txt.
 
 ~~~powershell
-Set-Location ".\stm32 cubeide\RobotArm_4DOF\Vision"
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+Set-Location "C:\Users\ADMIN\STM32CubeIDE\workspace_1.18.0\RobotArm_4DOF\Vision"
 .\.venv\Scripts\python.exe sorter.py --camera 0
 ~~~
 
 Không có --port thì chương trình chỉ xem ảnh và không mở cổng COM. Cửa sổ cần hiển thị đúng 1280 × 720. Chọn lại chỉ số nếu cần. Phím Q hoặc Esc thoát. Camera phải thấy cả vùng gắp và ô đích khi robot ở Home. Giữ cố định vị trí, tiêu cự và độ phân giải. Mô hình này giả định vật đứng yên và các tâm nhìn thấy nằm trên cùng một mặt phẳng. Không dùng cho nhiều cao độ, băng tải đang chạy hay camera gắn trên tay.
+
+## Nhận diện hình dạng và kích thước
+
+Đã tích hợp phần xử lý từ camera_detect_color_shape_xyz.py và chức năng tìm camera của findcam.py. Chỉ chạy sorter.py. Không mở đồng thời hai ứng dụng trên cùng camera.
+
+~~~powershell
+.\.venv\Scripts\python.exe sorter.py --scan
+.\.venv\Scripts\python.exe sorter.py --camera 0 --masks --log
+~~~
+
+Không dùng --port trong lúc kiểm tra hình ảnh. --masks mở mặt nạ từng màu, --log in dữ liệu JSON khoảng một giây một lần. Không có camera.npz thì chỉ hiển thị pixel. Hiệu chuẩn tại mặt trên của vật, cùng độ cao cho mọi vật và ô đích. Đường bao được khử méo, đổi sang hệ đế bằng H rồi mới tính trọng tâm, chiều dài, chiều rộng, diện tích và đường kính tương đương.
+
+Màu quyết định ô đặt. TRIANGLE, SQUARE, RECTANGLE, CIRCLE và UNKNOWN là nhãn quan sát. Hình lạ vẫn được nhận diện theo màu. Không suy ra góc xoay cổ tay từ góc ảnh. Zcfg là object_top đã cấu hình, không đo bằng webcam. Lệnh O vẫn dùng pick_z cho tâm kẹp và góc kẹp theo màu. Không dùng tỉ lệ mm/pixel ví dụ trong mã camera cũ.
+
+Trước khi lập lệnh, phải có 7 khung ổn định liên tiếp. EDGE báo vật bị cắt hoặc quá sát biên vùng hiệu chuẩn. TOO WIDE báo bề rộng tối thiểu ở vùng gắp từ 20,4 mm trở lên. CHECK RADIUS báo đường bao vượt bán kính vật dùng cho hộp tránh va chạm. TOO SMALL báo đường kính bao 2 lần bán kính đo từ trọng tâm không vượt khe kẹp sau đóng. Bốn trạng thái này làm mất hiệu lực cả khung khi lập kế hoạch. OUTSIDE nằm ngoài vùng hiệu chuẩn nên không tham gia lập kế hoạch. Các nhãn kích thước không đảm bảo kẹp vừa ở góc thực tế. Kiểm tra vật mẫu, khoảng hở và cấu hình trước khi cho phép chuyển động. Giữ vật ngoài vùng quan sát cách xa quỹ đạo.
+
+Với góc đóng g tính bằng độ, khe lý tưởng là 20,4 − 12πg/180 mm. Ở 16° khe còn khoảng 17,05 mm. Kiểm tra này chỉ loại trường hợp chắc chắn quá nhỏ theo đường bao đo được. Nó không suy ra lực kẹp, chiều dày hoặc bề rộng theo hướng má kẹp. Không tự tăng góc đóng. Mỗi vật trong cảnh phải có đúng một đối ứng riêng cùng màu qua các khung và trước khi phát lệnh.
+
+Giữ ngưỡng min_area của trạm, đơn vị pixel vuông. Hạ ngưỡng nếu vật nhỏ bị bỏ sót sau khi kiểm tra nhiễu ở cả nguồn và đích. Khi đổi object_radius cần đo lại vùng chiếm chỗ của mọi vật và kiểm tra khoảng cách giữa các ô. Không tăng tham số chỉ để bỏ cảnh báo.
+
+Chạy kiểm thử ngoại tuyến bằng python test_shapes.py, python test_sorter.py và python test_calibration.py trong môi trường đã cài requirements.txt.
 
 ## 2. Hiệu chuẩn
 

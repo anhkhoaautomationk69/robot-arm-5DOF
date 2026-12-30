@@ -67,6 +67,10 @@ KERNEL = np.ones((3,3),np.uint8)
 INK = {'RED':(65,85,255),'BLUE':(255,170,65),'GREEN':(70,240,95),'YELLOW':(30,225,255)}
 GAP_OPEN_MM = 20.4   # robot_kin.h, G_OPEN = 0
 
+def grip_gap(angle):
+    # Same rack geometry as rk_gap(), with the two-decimal serial command.
+    return GAP_OPEN_MM - 12.0*math.radians(float(f'{angle:.2f}'))
+
 def classify_shape(contour):
     perimeter = cv.arcLength(contour,True)
     area = cv.contourArea(contour)
@@ -139,6 +143,10 @@ def detect(frame,cal,area,*,cfg=None,strict=False,masks=False,details=None):
                         status='TOO WIDE'
                     elif item['radius']>cfg['object_radius']:
                         status='CHECK RADIUS'
+                    elif (lo<=x<=hi and bot<=y<=top and color in cfg['grip']
+                          and 2*item['radius']<=grip_gap(cfg['grip'][color])):
+                        # Even the maximum span cannot bridge the commanded gap.
+                        status='TOO SMALL'
                 if status not in ('OUTSIDE','EDGE'):
                     found.append((color,x,y))
                 if status and status!='OUTSIDE':
@@ -185,26 +193,39 @@ def scan_cameras():
 def dist(a,b):
     return math.dist(a[1:3],b[1:3])
 
+def match_scene(refs,frame,tolerance):
+    """One unique candidate for each reference and no shared detections."""
+    if len(refs)!=len(frame):
+        return None
+    ordered=[]
+    used=set()
+    for ref in refs:
+        candidates=[i for i,p in enumerate(frame)
+                    if p[0]==ref[0] and dist(p,ref)<tolerance]
+        if len(candidates)!=1 or candidates[0] in used:
+            return None
+        used.add(candidates[0])
+        ordered.append(frame[candidates[0]])
+    return ordered
+
 def stable(frames):
-    # Refuse ambiguous matches, flicker, or a moving workpiece.
-    if len(frames)<7 or any(len(f)!=len(frames[0]) for f in frames):
+    if len(frames)<7:
+        return None
+    refs=frames[0]
+    ordered=[match_scene(refs,frame,5) for frame in frames]
+    if any(frame is None for frame in ordered):
         return None
     result=[]
-    for ref in frames[0]:
-        track=[]
-        for frame in frames:
-            match=[p for p in frame if p[0]==ref[0] and dist(p,ref)<5]
-            if len(match)!=1:
-                return None
-            track.append(match[0][1:3])
-        mid=np.median(track,axis=0)
-        if np.linalg.norm(np.array(track)-mid,axis=1).max()>2.5:
+    for ref,track in zip(refs,zip(*ordered)):
+        xy=np.array([p[1:3] for p in track])
+        mid=np.median(xy,axis=0)
+        if np.linalg.norm(xy-mid,axis=1).max()>2.5:
             return None
         result.append((ref[0],*map(float,mid)))
     return result
 
 def same(a,b):
-    return len(a)==len(b) and all(sum(p[0]==q[0] and dist(p,q)<3 for q in b)==1 for p in a)
+    return match_scene(a,b,3) is not None
 
 def verify(before,after,src,dst):
     rest=before.copy()
@@ -443,7 +464,7 @@ def main():
                 result=stable(frames)
                 if result is not None:
                     return result
-            raise RuntimeError('No stable scene. Check EDGE, TOO WIDE, CHECK RADIUS and camera visibility.')
+            raise RuntimeError('No stable scene. Check EDGE, TOO WIDE, TOO SMALL, CHECK RADIUS and camera visibility.')
         mode='PREVIEW ONLY'
         if opt.port:
             def monitor():
