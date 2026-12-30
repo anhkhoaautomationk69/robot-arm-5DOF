@@ -1,6 +1,6 @@
 # Full Robot 5 Servos · MATLAB
 
-Các ma trận số dùng tư thế Home trong hệ đế, đơn vị mm. T = A₁ A₂ A₃ A₄ T₄,TCP. Tải [home.mat](home.mat) để dùng giá trị đầy đủ. Từ thư mục gốc chạy `addpath('kinematics'); test_robot5; export_robot5_matrices`.
+Các ma trận số dùng tư thế Home trong hệ đế, đơn vị mm. T = A₁ A₂ A₃ A₄ T₄,TCP. Tải [home.mat](home.mat) để dùng giá trị đầy đủ. Từ thư mục gốc chạy `addpath('kinematics'); export_robot5_matrices` để xem công thức và ma trận tại Home trong Command Window. Lệnh này giữ nguyên các ảnh bên dưới.
 
 Trong J(q), p là tâm kẹp, S và E là gốc hệ 1 và 2, n là trục z của hệ 4, d là vectơ từ gốc hệ 4 đến p. Tất cả được biểu diễn trong hệ đế. Với u = [cos(q1), sin(q1), 0]ᵀ và K là S hoặc E, rK = uᵀ(p − K) và zK = pz − Kz. Cột 4 dùng tích có hướng n × d. Hàng cuối Jt trả về tốc độ q4.
 

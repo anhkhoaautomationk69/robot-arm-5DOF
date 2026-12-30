@@ -40,16 +40,14 @@ Dịch thêm [−0.0000495, 0.00000549, 0] mm trong hệ 4 để đến TCP. Bá
 
 ~~~matlab
 addpath('kinematics')
-test_robot5
-[T,Ti,P,Tw] = robot_arm_dh([0 0 0 0],0);
-[q,ok,info] = robot_arm_ik(T,0);
-[J,Jt] = robot_arm_jacobian(q,0);
 export_robot5_matrices
 ~~~
 
 J biến đổi vận tốc khớp rad/s sang tốc độ dài mm/s và tốc độ góc rad/s. Jt dùng ba thành phần vận tốc TCP và tốc độ roll. IK dùng nhánh khuỷu trên, cùng quy ước với firmware. robot_arm_q_ok kiểm tra góc và độ cao, còn kiểm tra vật cản chạy trong firmware.
 
 ## Ma trận MATLAB tại Home
+
+Hàm `export_robot5_matrices` chỉ in công thức tổng quát và các ma trận tại Home trong Command Window. Mỗi ma trận có tên trên dòng riêng, ví dụ `T04 =`, rồi đến các hàng số không có dấu ngoặc. Các ảnh PNG được giữ để tham khảo. Chạy riêng `test_robot5` nếu cần kiểm thử nhiều tư thế.
 
 Với q = [0, 0, 0, 0]° và g = 0°, tâm kẹp trong hệ đế là **[133.117189, 14.999981, 228.719683] mm**. Servo kẹp thay đổi khe hở, không tạo thêm cột trong Jacobian của tâm kẹp.
 
@@ -65,7 +63,7 @@ Với q = [0, 0, 0, 0]° và g = 0°, tâm kẹp trong hệ đế là **[133.117
 
 **Euler ZYX** dùng R = Rz(yaw) Ry(pitch) Rx(roll) với vectơ cột. Tại Home, ba góc lần lượt là 90.089284°, −2.024501° và 87.474272°. Cả ZYX và ZYZ đều khôi phục R với sai số Frobenius dưới 3×10⁻¹⁶. Hệ số |cos(pitch)| của ZYX bằng 0.9994, nhỉnh hơn |sin(β)| của ZYZ bằng 0.9990. Cả hai đều xa điểm kỳ dị tại Home. Roll Euler khác góc khớp q4.
 
-[Xem toàn bộ ảnh và ký hiệu](kinematics/matrices/) · [Dữ liệu chưa làm tròn](kinematics/matrices/home.mat) · [Mã xuất ảnh](kinematics/export_robot5_matrices.m)
+[Xem toàn bộ ảnh và ký hiệu](kinematics/matrices/) · [Dữ liệu chưa làm tròn](kinematics/matrices/home.mat) · [Mã MATLAB tại Home](kinematics/export_robot5_matrices.m)
 
 ## Mô hình và giới hạn thực tế
 
