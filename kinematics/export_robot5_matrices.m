@@ -1,40 +1,98 @@
 function export_robot5_matrices
-% Home CAD. Lengths in mm, angles in degrees, joint rates in rad/s.
-q = zeros(1,4);
-g = 0;
-[T,Ti] = robot_arm_dh(q,g);
-[J,Jt] = robot_arm_jacobian(q,g);
+% Standard DH, mm and degrees. Jacobian inputs are in rad/s.
+[T,Ti,DH] = robot_arm_dh(zeros(1,4),0);
+J = robot_arm_jacobian(zeros(1,4),0);
 R = T(1:3,1:3);
 yaw   = atan2d(R(2,1),R(1,1));
 pitch = atan2d(-R(3,1),hypot(R(1,1),R(2,1)));
 roll  = atan2d(R(3,2),R(3,3));
 
-disp('CONG THUC TONG QUAT')
-disp('Ai = Rz(theta_i) * Tz(d_i) * Tx(a_i) * Rx(alpha_i)')
-disp('T0i = A1 * ... * Ai,  i = 1,...,4')
-disp('T4_TCP = Tx(-0.0000495) * Ty(0.00000549)')
-disp('T0_TCP = T04 * T4_TCP')
-disp('R04 = R0_TCP = R01 * R12 * R23 * R34 = Rz(yaw) * Ry(pitch) * Rx(roll)')
-disp('yaw = atan2(r21,r11), pitch = atan2(-r31,hypot(r11,r21)), roll = atan2(r32,r33)')
-disp('Jv_i = s_i * cross(z_prev,p_TCP - p_prev),  Jw_i = s_i * z_prev')
-disp('prev = i-1, s = +1, -1, -1, +1. All axes and origins in base frame.')
-disp('J = vertcat(Jv,Jw),  Jt = vertcat(Jv,e4^T),  e4^T = 0 0 0 1')
+disp('MA TRAN TONG QUAT   |   DH chuan, mm, deg')
+disp('t1 = q1,  t2 = -114.106992392-q2,  t3 = -158.417158264-q3,  t4 = 92.026467921+q4')
+disp('ci = cosd(ti), si = sind(ti), c23 = cosd(t2+t3), s23 = sind(t2+t3)')
+fprintf('a1 = %.9f, a2 = %.9f, a3 = %.9f\n',DH(1:3,3))
+fprintf('d1 = %.9f, d3 = %.9f, d4 = %.9f\n',DH([1 3 4],2))
+disp('r2 = a1+a2*c2,  r3 = r2+a3*c23,  z3 = d1-a2*s2-a3*s23')
+disp('r4 = r3+d4*s23,  z4 = z3+d4*c23')
+
+A1 = ["c1" "0" "-s1" "a1*c1"
+      "s1" "0"  "c1" "a1*s1"
+      "0" "-1"  "0"  "d1"
+      "0"  "0"  "0"  "1"];
+A2 = ["c2" "-s2" "0" "a2*c2"
+      "s2"  "c2" "0" "a2*s2"
+      "0"   "0"  "1" "0"
+      "0"   "0"  "0" "1"];
+A3 = ["c3" "0"  "s3" "a3*c3"
+      "s3" "0" "-c3" "a3*s3"
+      "0"  "1"  "0"  "d3"
+      "0"  "0"  "0"  "1"];
+A4 = ["c4" "-s4" "0" "0"
+      "s4"  "c4" "0" "0"
+      "0"   "0"  "1" "d4"
+      "0"   "0"  "0" "1"];
+T02 = ["c1*c2" "-c1*s2" "-s1" "r2*c1"
+       "s1*c2" "-s1*s2"  "c1" "r2*s1"
+       "-s2"   "-c2"     "0"  "d1-a2*s2"
+       "0"     "0"       "0"  "1"];
+T03 = ["c1*c23" "-s1" "c1*s23" "r3*c1-d3*s1"
+       "s1*c23"  "c1" "s1*s23" "r3*s1+d3*c1"
+       "-s23"    "0"  "c23"    "z3"
+       "0"       "0"  "0"      "1"];
+R04 = ["c1*c23*c4-s1*s4" "-c1*c23*s4-s1*c4" "c1*s23"
+       "s1*c23*c4+c1*s4" "-s1*c23*s4+c1*c4" "s1*s23"
+       "-s23*c4"         "s23*s4"           "c23"];
+last = ["0" "0" "0" "1"];
+T04 = [R04, ["r4*c1-d3*s1";"r4*s1+d3*c1";"z4"]; last];
+names = ["A1","A2","A3","A4","T01","T02","T03","T04","R04"];
+forms = {A1,A2,A3,A4,A1,T02,T03,T04,R04};
+for i=1:numel(forms)
+    showFormula(names(i),forms{i})
+end
+
+% Tool offset rotated into the radial and tangential directions.
+disp('TCP: dx = -0.0000495, dy = 0.00000549 (mm, he 4)')
+disp('u = dx*c4-dy*s4, v = dx*s4+dy*c4')
+disp('r = r4+u*c23, b = d3+v, h = z4-d1-u*s23')
+disp('re = r-r2, he = h+a2*s2')
+TCP = [R04, ["r*c1-b*s1";"r*s1+b*c1";"d1+h"]; last];
+% Joint signs from the CAD Home convention: +, -, -, +.
+Jac = ["-r*s1-b*c1" "-h*c1" "-he*c1" "-v*c1*c23-u*s1"
+       "r*c1-b*s1"  "-h*s1" "-he*s1" "-v*s1*c23+u*c1"
+       "0"          "r-a1"  "re"     "v*s23"
+       "0"          "s1"    "s1"     "c1*s23"
+       "0"          "-c1"   "-c1"    "s1*s23"
+       "1"          "0"     "0"      "c23"];
+showFormula("T0_TCP",TCP)
+showFormula("J",Jac)
+disp('rij = R04(i,j), thu tu yaw, pitch, roll. Dieu kien: hypot(r11,r21) > 0.')
+showFormula("Euler_ZYX_deg",["atan2d(r21,r11)" "atan2d(-r31,hypot(r11,r21))" "atan2d(r32,r33)"])
 
 fprintf('\nHOME    q1 = q2 = q3 = q4 = g = 0 deg\n')
 B = eye(4);
-for i = 1:4
-    showMatrix(sprintf('A%d',i),B\Ti{i})
+for i=1:4
+    showMatrix(names(i),B\Ti{i})
     B = Ti{i};
 end
-for i = 1:4
-    showMatrix(sprintf('T0%d',i),Ti{i})
+for i=1:4
+    showMatrix(names(i+4),Ti{i})
 end
-showMatrix('T4_TCP',Ti{4}\T)
-showMatrix('T0_TCP',T)
-showMatrix('R04',R)
-showMatrix('J',J)
-showMatrix('Jt',Jt)
-showMatrix('Euler_ZYX_deg',[yaw pitch roll])
+showMatrix("R04",R)
+showMatrix("T0_TCP",T)
+showMatrix("J",J)
+showMatrix("Euler_ZYX_deg",[yaw pitch roll])
+end
+
+function showFormula(name,M)
+fprintf('\n%s =\n',name)
+width = max(strlength(M),[],1)+3;
+for i=1:size(M,1)
+    for j=1:size(M,2)
+        fprintf('%-*s',width(j),char(M(i,j)))
+    end
+    fprintf('\n')
+end
+fprintf('\n')
 end
 
 function showMatrix(name,M)
