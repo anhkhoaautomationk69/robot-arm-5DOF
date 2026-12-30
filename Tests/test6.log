@@ -1,0 +1,122 @@
+Full Robot 4R + rack gripper - STM32F411 (DH + IK atan2 + quintic + camera)
+
+ROBOT ARM 4 DOF READY
+
+Lenh: M MAP RDY EST BOX CLR A D H J X L G O P S ? F | hieu chuan DH: Z I Y E | thu cong: U C K W R | T N Q | camera: V B CP CH CV PX ZP ZB
+
+Lan dau: Z (lap tay don o home) -> I (kiem tra chieu) -> H. Do lai toa do truoc khi chay P
+
+Vi du: A | H | J 20 10 -10 -30 0 | X 160 -90 135 0 0 | O 160 -90 85 0 145 105 90 0 40 | P
+
+Servo dang TAT. Dat tay gan tu the home roi gui A (hoac Z khi lap tay don).
+
+V2.3 J1=POWER ONLY | J2 groups: S +5V GND | 50 Hz
+
+Joint 1 M1 BASE MG996R J2.1 PB5 TIM3_CH2
+
+Joint 2 M2 SHOULDER MG996R J2.4 PB6 TIM4_CH1
+
+Joint 3 M3 ELBOW MG996R J2.7 PB7 TIM4_CH2
+
+Joint 4 M4 ROLL MG90S J2.10 PB8 TIM4_CH3
+
+Joint 5 M5 GRIP MG90S J2.13 PB9 TIM4_CH4
+
+q = 0.00 0.00 0.00 0.00 | g = 0.0 | TCP = 133.1 15.0 228.7 | gap mm = 20.40 | servo TAT | dung
+
+Max DH error 0.00004915 mm
+Round trips 85176 max angle error 0.0000839 deg
+COST 11.500
+
+BOXED
+
+REJECT 12 1
+
+CLEARED
+
+Minimum time for 60 deg = 1.74 s
+OK servo BAT
+
+OK
+
+VAT 1
+
+VAT 2
+
+VAT 3
+
+VAT 4
+
+DONE
+
+OK kiem tra chieu: ve home, roi lan luot tung khop +20 do va quay lai. Gui S de dung.
+
+KHOP 1 (de, M1) +20 do: tay gap phai quay sang TRAI robot (nguoc kim dong ho nhin tu tren)
+
+KHOP 2 (vai, M2) +20 do: goc canh tay tren TANG tu 114 do (khuyu lui va ha)
+
+KHOP 3 (khuyu, M3) +20 do: cang tay NANG tuong doi voi canh tay tren
+
+KHOP 4 (co tay, M4) +20 do: tay gap xoay THEO kim dong ho khi nhin tu co tay ra dau ngon
+
+KHOP 5 (kep, M5) +20 do: hai ngon phai KHEP LAI
+
+Xong kiem tra. Khop nao quay NGUOC mo ta -> gui Y k (k = so khop). Lech home vai do -> E k d.
+
+DONE
+
+OK
+
+OK
+
+OK
+
+OK
+
+OK homography, sai so tai 4 diem: 0.000 mm (gui W de luu)
+
+PX -> x = 160.0 y = -60.0 (robot voi toi)
+
+VAT RED pixel (320,240) -> robot (160.0,-60.0) -> dat (185.0,70.0)
+
+OK
+
+VAT 1
+
+DONE
+
+VAT GREEN pixel (320,240) -> robot (160.0,-60.0) -> dat (145.0,105.0)
+
+OK
+
+VAT 1
+
+DONE
+
+VAT BLUE pixel (320,240) -> robot (160.0,-60.0) -> dat (110.0,150.0)
+
+OK
+
+VAT 1
+
+DONE
+
+VAT YELLOW pixel (320,240) -> robot (160.0,-60.0) -> dat (75.0,185.0)
+
+OK
+
+VAT 1
+
+DONE
+
+OK
+
+DONE
+
+OK
+
+DONE
+
+q = 0.00 0.00 0.00 0.00 | g = 30.0 | TCP = 133.1 15.0 228.7 | gap mm = 14.12 | servo BAT | dung
+
+PASS ticks=5624

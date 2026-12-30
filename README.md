@@ -1,125 +1,50 @@
-# Robot Arm 4 DOF – Động học (MATLAB + STM32)
+# Robot Arm 4 DOF • Full Robot 5 Servos
 
-Bộ thuật toán động học cho cánh tay robot 4 bậc tự do có tay gắp. Robot dùng servo MG995, cẳng tay được giữ nằm ngang nhờ cơ cấu hình bình hành.
-Thiết kế bằng SolidWorks; bảng DH đã được kiểm chứng với CAD và với mô phỏng Simscape Multibody.
+Cánh tay 4 khớp quay và một servo kẹp thanh răng. Ba MG996R điều khiển đế, vai và khuỷu. Hai MG90S xoay cổ tay và đóng mở kẹp. STM32F411CEU6 điều khiển PWM 50 Hz. Máy tính dùng một webcam cố định để phân loại bốn màu trên cùng mặt phẳng.
 
-## Bảng DH (DH chuẩn, đơn vị mm, độ)
+![Sơ đồ Home nhìn từ bên](robot_arm/home.svg)
 
-| i | θᵢ | dᵢ | aᵢ | αᵢ |
-|---|---|---|---|---|
-| 1 | q1 | 100.387 | 0 | −90° |
-| 2 | −q2 − 49.770° | 2.5 | 125 | 0 |
-| 3 | q2 − q3 + 95.282° | 0 | 125 | 0 |
-| 4 | q3 + 44.488° (bị động) | 0 | 0 | +90° |
-| 5 | q4 | d5(g) | 0 | 0 |
+**Trạng thái kiểm thử** — Build Debug STM32CubeIDE 1.18.0 đạt 0 lỗi, 0 cảnh báo. Đã kiểm tra động học và giao thức trên PC với ảnh tổng hợp. Chưa kiểm chứng gắp vật thật. Mặc định không tự cấp xung khi khởi động và ứng dụng camera khóa chế độ điều khiển.
 
-- **Góc khớp:** q = [q1 q2 q3 q4] tính bằng độ, q = 0 là tư thế home.
-- **g:** góc bánh răng tay gắp, 0 là mở hết, 56° là khép kín.
-- **d5:** d5(g) = 140.9718 + 30·(sin(30° + g) − 0.5).
-- **Khung đế {0}:** gốc nằm trên trục J1 tại mặt bàn; x0 chỉ theo hướng tay gắp ở home, z0 hướng lên.
-- **Giới hạn:** |q1| ≤ 90°, |q2| ≤ 60°, |q3| ≤ 60°, |q3 − q2| ≤ 60°, |q4| ≤ 90°, 0 ≤ g ≤ 56°. Cổ tay phải cao ít nhất 65 mm so với mặt bàn.
+## Bắt đầu
 
-## Ma trận biến đổi
-
-```
-⁰T₅ = A1·A2·A3·A4·A5 =
-  -s1·s5   -s1·c5   c1   c1(a2c2 + a3c23 + d5) - d2·s1
-   c1·s5    c1·c5   s1   s1(a2c2 + a3c23 + d5) + d2·c1
-  -c5       s5      0    d1 - a2s2 - a3s23
-   0        0       0    1
-```
-
-Trong đó c_i = cos θ_i, s_i = sin θ_i và c23 = cos(θ2 + θ3). Ma trận quay ⁰R₅ = Rz(q1)·Ry(90°)·Rz(q4), tức tay gắp luôn nằm ngang.
-
-## Vị trí TCP theo góc khớp q
-
-Đặt e2 = q2 + 49.770° (góc nâng cánh tay trên) và e3 = q3 − 45.5121° (góc cẳng tay). Khi đó:
-
-```
-r = a2·cos(e2) + a3·cos(e3) + d5(g)
-x = r·cos(q1) − d2·sin(q1)
-y = r·sin(q1) + d2·cos(q1)
-z = d1 + a2·sin(e2) + a3·sin(e3)
-```
-
-Kết quả này trùng với cột 4 của ⁰T₅.
-
-## Jacobian tổng quát (dùng cho mọi tư thế)
-
-```
-J =
-  -(r·s1 + d2·c1)   a2·s2·c1   a3·s23·c1   0
-  r·c1 - d2·s1      a2·s2·s1   a3·s23·s1   0
-  0                 a2·c2      a3·c23      0
-  0                 0          0           c1
-  0                 0          0           s1
-  1                 0          0           0
-```
-
-- **r** = a2·c2 + a3·c23 + d5; các ký hiệu c_i, s_i, c23, s23 giống trong ⁰T₅.
-- **[v; ω] = J · dq**, trong đó:
-  - v là tốc độ TCP (mm/s),
-  - ω là tốc độ xoay của tay gắp (rad/s),
-  - dq = [dq1 dq2 dq3 dq4] là tốc độ 4 servo (rad/s).
-- **Cột 1..4** ứng với servo đế, vai, khuỷu, cổ tay. **Hàng 1–3** là v, **hàng 4–6** là ω.
-- **Tính ngược tốc độ servo:** muốn TCP chạy với tốc độ v cho trước thì dq = Jt⁻¹·[v; dq4]. Jt là Jacobian nhiệm vụ 4×4, gồm 3 hàng v của J và thêm hàng [0 0 0 1].
-
-## Các file
-
-| File | Chức năng |
+| Nội dung | Mở từ thư mục gốc |
 |---|---|
-| `robot_arm_dh.m` | Động học thuận theo bảng DH: tính A1..A5 và nhân ra ⁰T₅ |
-| `robot_arm_fk_fast.m` | Động học thuận dạng công thức đóng; cùng kết quả với `robot_arm_dh`, nhanh hơn khoảng 2.7 lần |
-| `robot_arm_ik.m` | Động học ngược giải tích, dùng atan2 ở mọi bước; kiểm tra tầm với và giới hạn khớp |
-| `robot_arm_jacobian.m` | Jacobian hình học 6×4, Jacobian nhiệm vụ 4×4, định thức và số điều kiện |
-| `robot_arm_q_ok.m` | Kiểm tra giới hạn khớp và độ cao cổ tay so với mặt bàn |
+| SolidWorks 2024 | [Bản lắp và 15 chi tiết](robot_arm/). Giữ các file cùng thư mục, mở Full Robot - 5 Servos.SLDASM |
+| MATLAB | [Hàm động học](kinematics/) và [mô hình Simscape](Simscape/). Chạy các lệnh bên dưới |
+| PCB V2.3 | [Bảng đấu dây, sơ đồ Altium và Gerber](wiring%20diagram/). J1 là nguồn. M1–M5 nằm trên J2 |
+| STM32 | Import [RobotArm_4DOF](stm32%20cubeide/RobotArm_4DOF/) bằng Existing Projects into Workspace. [File BIN](stm32%20cubeide/firmware/RobotArm_4DOF.bin) dùng địa chỉ 0x08000000 trên F411CE |
+| Webcam | [Hướng dẫn Sort6](stm32%20cubeide/RobotArm_4DOF/Vision/Huong_dan_Sort6.md) và [bàn cờ A4](stm32%20cubeide/RobotArm_4DOF/Vision/Camera_A4_20mm.pdf) |
+| Kiểm thử | [Mã C giả lập và nhật ký](Tests/). Các bài thử Python nằm trong Vision |
 
-`robot_arm_ik` gọi `robot_arm_fk_fast` và `robot_arm_q_ok`; `robot_arm_jacobian` gọi `robot_arm_dh`. Vì vậy cần để cả 5 file chung một thư mục.
+## Hệ trục và động học
 
-## Firmware STM32 (robot thật)
+Gốc tại giao điểm trục đế với mặt bàn, X ra trước, Y sang trái, Z hướng lên. Các góc là độ lệch so với tư thế lắp Home. q3 là góc khuỷu tương đối. Góc nâng cẳng tay bằng 2,524151° + q2 + q3. q4 xoay quanh trục dọc cẳng tay. Dùng DH chuẩn theo thứ tự Rz, Tz, Tx, Rx.
 
-Các thuật toán trên được port sang C để chạy trên **STM32F411CEU6 BlackPill** (STM32CubeIDE). Firmware điều khiển 5 servo MG996R bằng PWM 50 Hz, nội suy quintic, và nhận lệnh pick and place từ camera qua USB.
+| Khớp | θ (°) | d (mm) | a (mm) | α (°) |
+|---|---:|---:|---:|---:|
+| Đế | q1 | 119.650001 | −0.000008314 | −90 |
+| Vai | −114.106992392 − q2 | 0 | 110.000650724 | 0 |
+| Khuỷu | −158.417158264 − q3 | 15.000030895 | −0.813166066 | 90 |
+| Cổ tay | 92.026467921 + q4 | 178.254832626 | 0 | 0 |
 
-| Thư mục | Nội dung |
-|---|---|
-| `stm32 & vision` | `robot_arm_stm32`: code động học chính bằng C, `robot_kin.c/.h` (FK, IK atan2, kiểm tra giới hạn), tương ứng `robot_arm_fk_fast`, `robot_arm_ik`, `robot_arm_q_ok`. `vision`: nhận diện khối màu bằng webcam (Python OpenCV), gửi tọa độ cho STM32 |
-| `stm32 cubeide` | Project STM32CubeIDE đầy đủ và file `.bin` để nạp thẳng |
-| `wiring diagram` | Sơ đồ mạch STM32 và sơ đồ khối PC – camera – STM32 |
+Dịch thêm [−0.0000495, 0.00000549, 0] mm trong hệ 4 để đến TCP. Bánh răng 12 răng, bán kính chia danh nghĩa 6 mm. Khe lý tưởng bằng 20.4 − 12πg/180 mm. Hai má đi ngược chiều, tâm kẹp đứng yên khi đổi g. Giới hạn phần mềm ban đầu cho [q1 q2 q3 q4 g] là [−90 −80 −50 −90 0] đến [90 30 60 90 56] độ.
 
-IK bản C trùng `robot_arm_ik.m` trên 2000 điểm (sai số 0.00003°). Quỹ đạo pick and place trên STM32 trùng mô phỏng MATLAB tới 0.00007°.
+~~~matlab
+addpath('kinematics','Simscape')
+test_robot5
+[T,Ti,P,Tw] = robot_arm_dh([0 0 0 0],0);
+[q,ok,info] = robot_arm_ik(T,0);
+[J,Jt] = robot_arm_jacobian(q,0);
+run('Simscape/MoRobot.m')
+~~~
 
-## Cách dùng
+J biến đổi vận tốc khớp rad/s sang tốc độ dài mm/s và tốc độ góc rad/s. Jt dùng ba thành phần vận tốc TCP và tốc độ roll. IK dùng nhánh khuỷu trên, cùng quy ước với firmware. robot_arm_q_ok kiểm tra góc và độ cao, còn kiểm tra vật cản chạy trong firmware.
 
-```matlab
-% Động học thuận: vị trí và hướng tay gắp
-[T, Ti] = robot_arm_dh([20 10 -10 -30], 0);    % T = ⁰T₅, Ti{i} = ⁰Tᵢ
-T(1:3,4)                                       % -> [257.264; 96.297; 105.357] mm
+## Mô hình và giới hạn thực tế
 
-% Động học ngược: vị trí TCP + góc xoay cổ tay q4 (+ góc tay gắp g)
-[q, ok, info] = robot_arm_ik([257.264 96.297 105.357], -30)   % -> q ≈ [20 10 -10 -30]
+ArmJaw.xml đã thay sáu Lock không được hỗ trợ bằng các cặp mặt phẳng, sửa định vị bánh răng và giải phóng hai thanh trượt khỏi ràng buộc định tâm. ArmPose.slx đặt tư thế hai má theo một lệnh góc kẹp. Xuất trực tiếp từ CAD có thể xuất hiện lại cảnh báo Width1 và Lock1–6. Tư thế Home trong Simscape lấy từ bản xuất khi lắp. Tệp SLDASM là phiên bản đã lưu trên đĩa. Cần kiểm tra lại tư thế nếu đã kéo các khớp. Chưa xử lý hết giao thoa hình học giữa cụm răng và nắp.
 
-% Jacobian
-[J, Jt, info] = robot_arm_jacobian([20 10 -10 -30], 0);   % [v; w] = J * dq (dq tính bằng rad/s)
+Sort6 lọc trung vị 7 khung hình, khử méo và ước lượng homography bằng RANSAC. Máy tính hỏi thời gian bằng EST và chọn chu trình hợp lệ nhanh nhất ở mỗi lượt. Firmware kiểm tra 49 mẫu mỗi đoạn, nội suy Quintic có giới hạn tốc độ và gia tốc. Sau DONE, camera đối chiếu nguồn và đích trước khi gắp vật tiếp theo. Chỉ thử lại khi vật còn ở nguồn và đích vẫn trống.
 
-% Kiểm tra giới hạn
-[ok, why] = robot_arm_q_ok([0 -60 -60 0 0])   % -> ok = 0, cổ tay chạm mặt bàn
-```
-
-**Cách giải IK (hình học, atan2):**
-1. Góc đế: q1 = atan2(y, x) − atan2(d2, r), với r = √(x² + y² − d2²).
-2. Tâm cổ tay: rw = r − d5(g), hw = z − d1.
-3. Hai khâu phẳng:
-   - c = (rw² + hw² − a2² − a3²)/(2·a2·a3), s = −√(1 − c²).
-   - e2 = atan2(hw, rw) − atan2(a3·s, a2 + a3·c), e3 = e2 + atan2(s, c).
-   - q2 = e2 − 49.770°, q3 = e3 + 45.5121°.
-
-## Kết quả kiểm chứng
-
-- **FK so với CAD SolidWorks:** sai lệch 0.004 mm; so với mô phỏng Simscape: ≤ 0.005 mm.
-- **IK:** vòng FK → IK → FK trên 5000 tư thế ngẫu nhiên cho sai lệch 3e-13 mm.
-- **Jacobian:** so với sai phân hữu hạn, sai lệch 5e-8.
-
-## Tài liệu tham khảo
-
-- M. W. Spong, S. Hutchinson, M. Vidyasagar, *Robot Modeling and Control*.
-- P. Corke, *Robotics Toolbox for MATLAB*: https://github.com/petercorke/robotics-toolbox-matlab
+Trước khi cấp chuyển động, đo lại giới hạn servo, chiều xung, kích thước vật cản, độ cao gắp, tâm khay và các điểm hiệu chuẩn. Các thông số station.json chỉ là ví dụ. Bộ kiểm tra va chạm dùng hình học gần đúng và không phát hiện người đi vào vùng quét.

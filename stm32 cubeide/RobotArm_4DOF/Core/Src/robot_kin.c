@@ -1,66 +1,71 @@
-/*
- * robot_kin.c - FK / IK atan2 / kiem tra gioi han (port 1:1 tu MATLAB, da kiem chung voi robot_arm_ik.m)
- */
 #include "robot_kin.h"
 #include <math.h>
+#define EPS 0.001f
 
-static const float LIM[4] = {90.0f, 60.0f, 60.0f, 90.0f};   /* |q1..q4| (deg) */
-#define EPS 1e-3f
+/* Provisional software bounds, NOT measured servo stops. */
+static const float low[4]={-90,-80,-50,-90}, high[4]={90,30,60,90};
 
-float rk_d5(float g)
-{
-  if (g < 0.0f)  g = 0.0f;
-  if (g > 56.0f) g = 56.0f;
-  return 140.9718f + 30.0f * (sinf((30.0f + g) * D2R) - 0.5f);
-}
-
-float rk_wrap180(float a)
-{
-  while (a > 180.0f)   a -= 360.0f;
-  while (a <= -180.0f) a += 360.0f;
+float rk_gap(float g) { return GAP_HOME - 2.0f*PINION_R*g*D2R; }
+float rk_wrap180(float a) {
+  a=fmodf(a,360.0f);
+  if(a>180) a-=360;
+  if(a<=-180) a+=360;
   return a;
 }
 
-/* robot_arm_fk_fast: dong cong thuc dong */
-void rk_fk(const float q[4], float g, float p[3])
-{
-  float e2 = (E2H + q[1]) * D2R, e3 = (E3H + q[2]) * D2R;
-  float c1 = cosf(q[0] * D2R), s1 = sinf(q[0] * D2R);
-  float r  = LA2 * cosf(e2) + LA3 * cosf(e3) + rk_d5(g);
-  p[0] = r * c1 - LD2 * s1;
-  p[1] = r * s1 + LD2 * c1;
-  p[2] = LD1 + LA2 * sinf(e2) + LA3 * sinf(e3);
+/* Signed normal and lateral offsets of TCP after roll. */
+static void tool(float psi,float *b,float *y) {
+  float t=(ROLL_HOME+psi)*D2R, c=cosf(t), s=sinf(t);
+  *b=LA3+TCP_X*c-TCP_Y*s;
+  *y=LD3+TCP_X*s+TCP_Y*c;
 }
 
-/* robot_arm_q_ok */
-uint8_t rk_qok(const float q[5])
-{
-  for (uint8_t k = 0; k < 4; k++) if (fabsf(q[k]) > LIM[k] + EPS) return (uint8_t)(k + 1);
-  if (fabsf(q[2] - q[1]) > 60.0f + EPS) return RK_E_ELBOW;
-  float hW = LD1 + LA2 * sinf((49.770f + q[1]) * D2R) + LA3 * sinf((-45.512f + q[2]) * D2R);
-  if (hW < 65.0f - EPS) return RK_E_WRIST;
-  if (q[4] < -EPS || q[4] > 56.0f + EPS) return RK_E_GRIP;
+static float radial(const float q[4],float *y,float *z) {
+  float u=(E2H+q[1])*D2R, v=(E3H+q[1]+q[2])*D2R, b;
+  tool(q[3],&b,y);
+  *z=LD1+LA2*sinf(u)+LD4*sinf(v)-b*cosf(v);
+  return LA1+LA2*cosf(u)+LD4*cosf(v)+b*sinf(v);
+}
+
+void rk_fk(const float q[4],float g,float p[3]) {
+  (void)g; /* opposing racks keep the contact midpoint fixed */
+  float y,r=radial(q,&y,&p[2]), t=q[0]*D2R;
+  p[0]=r*cosf(t)-y*sinf(t);
+  p[1]=r*sinf(t)+y*cosf(t);
+}
+
+uint8_t rk_qok(const float q[5]) {
+  for(int i=0;i<5;i++) if(!isfinite(q[i])) return RK_E_INVALID;
+  for(int i=0;i<4;i++) if(q[i]<low[i]-EPS || q[i]>high[i]+EPS) return i+1;
+  if(q[4]<-EPS || q[4]>GRIP_MAX+EPS || rk_gap(q[4])<0) return RK_E_GRIP;
+  float u=(E2H+q[1])*D2R, v=(E3H+q[1]+q[2])*D2R;
+  float zw=LD1+LA2*sinf(u)+WRIST_D*sinf(v)-LA3*cosf(v);
+  float y,z,r=radial(q,&y,&z);
+  if(zw<WRIST_MIN_Z || z<0) return RK_E_WRIST;
+  if(r<=EPS) return RK_E_NEAR; /* stay on the forward IK branch */
   return RK_OK;
 }
 
-/* robot_arm_ik: khuyu LEN, toan bo bang atan2. psi = q4 (xoay co tay) */
-uint8_t rk_ik(const float p[3], float psi, float g, float q[4])
-{
-  float rho2 = p[0] * p[0] + p[1] * p[1];
-  if (rho2 <= LD2 * LD2) return RK_E_NEAR;
-  float r  = sqrtf(rho2 - LD2 * LD2);
-  float q1 = atan2f(p[1], p[0]) - atan2f(LD2, r);                 /* 1) goc de */
-  float rw = r - rk_d5(g), hw = p[2] - LD1;                        /* 2) tam co tay */
-  float c  = (rw * rw + hw * hw - LA2 * LA2 - LA3 * LA3) / (2.0f * LA2 * LA3);
-  if (c > 1.0f + 1e-6f || c < -1.0f - 1e-6f) return RK_E_REACH;
-  if (c > 1.0f)  c = 1.0f;
-  if (c < -1.0f) c = -1.0f;
-  float s  = -sqrtf(1.0f - c * c);                                 /* 3) khuyu LEN */
-  float e2 = atan2f(hw, rw) - atan2f(LA3 * s, LA2 + LA3 * c);
-  float e3 = e2 + atan2f(s, c);
-  q[0] = rk_wrap180(q1 * R2D);
-  q[1] = rk_wrap180(e2 * R2D - E2H);
-  q[2] = rk_wrap180(e3 * R2D - E3H);
-  q[3] = rk_wrap180(psi);                                          /* 4) xoay co tay */
-  return RK_OK;
+uint8_t rk_ik(const float p[3],float psi,float g,float q[4]) {
+  if(!isfinite(psi)||!isfinite(g)||!isfinite(p[0])||!isfinite(p[1])||!isfinite(p[2]))
+    return RK_E_INVALID;
+  if(fabsf(psi)>90+EPS) return RK_E_Q4;
+  float b,y;
+  tool(psi,&b,&y);
+  float r2=p[0]*p[0]+p[1]*p[1]-y*y;
+  if(r2<=0) return RK_E_NEAR;
+  float r=sqrtf(r2), x=r-LA1, h=p[2]-LD1;
+  /* Collapse the fixed normal offset into a rotated effective link. */
+  float l=hypotf(LD4,b), beta=atan2f(-b,LD4);
+  float c=(x*x+h*h-LA2*LA2-l*l)/(2*LA2*l);
+  if(!isfinite(c) || fabsf(c)>1.000001f) return RK_E_REACH;
+  c=fmaxf(-1,fminf(1,c));
+  float s=-sqrtf(1-c*c); /* elbow up */
+  float u=atan2f(h,x)-atan2f(l*s,LA2+l*c);
+  float a[5]={rk_wrap180((atan2f(p[1],p[0])-atan2f(y,r))*R2D),
+              rk_wrap180(u*R2D-E2H),
+              rk_wrap180((atan2f(s,c)-beta)*R2D+E2H-E3H),psi,g};
+  uint8_t e=rk_qok(a);
+  if(!e) for(int i=0;i<4;i++) q[i]=a[i];
+  return e;
 }

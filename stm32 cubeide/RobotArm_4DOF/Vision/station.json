@@ -1,0 +1,13 @@
+{
+  "commissioned": false,
+  "min_area": 1500,
+  "pick_rect": [120,-130,200,0],
+  "pick_z": 80,
+  "object_top": 90,
+  "object_radius": 10,
+  "clearance": 48,
+  "boxes": [],
+  "retries": 1,
+  "grip": {"RED":16,"GREEN":16,"BLUE":16,"YELLOW":16},
+  "bins": {"RED":[[185,70,80]],"GREEN":[[145,105,80]],"BLUE":[[110,150,80]],"YELLOW":[[75,185,80]]}
+}

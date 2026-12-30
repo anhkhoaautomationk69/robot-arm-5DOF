@@ -1,0 +1,377 @@
+"""Fixed webcam, one common observation plane. Preview is the default."""
+import argparse
+import csv
+import json
+import math
+import time
+from pathlib import Path
+import cv2 as cv
+import numpy as np
+import serial
+
+ROOT = Path(__file__).resolve().parent
+HSV = dict(RED=[(0,10,100,70),(170,179,100,70)], BLUE=[(90,135,70,50)],
+           GREEN=[(36,85,60,50)], YELLOW=[(18,35,80,80)])
+SIZE = (1280,720)
+
+def require(test, message):
+    if not test:
+        raise ValueError(message)
+
+def intrinsics(folder, grid, square):
+    obj = np.zeros((grid[0]*grid[1],3),np.float32)
+    obj[:,:2] = np.mgrid[:grid[0],:grid[1]].T.reshape(-1,2)*square
+    corners = []
+    for f in sorted(Path(folder).iterdir()):
+        im = cv.imread(str(f),cv.IMREAD_GRAYSCALE)
+        if im is None or im.shape[::-1] != SIZE:
+            continue
+        ok, pts = cv.findChessboardCornersSB(im,grid)
+        if ok:
+            corners.append(pts)
+    require(len(corners)>=10,'Need >=10 valid 1280x720 chessboard views')
+    rms,K,D,_,_ = cv.calibrateCamera([obj]*len(corners),corners,SIZE,None,None)
+    require(np.isfinite(K).all() and np.isfinite(D).all() and rms<=1,'Poor camera calibration')
+    print('Views',len(corners),'RMS px',rms)
+    return K,D
+
+def undistort(uv,K,D):
+    return cv.undistortPoints(np.asarray(uv,np.float64).reshape(-1,1,2),K,D,P=K).reshape(-1,2)
+
+def project(uv,H):
+    d = np.column_stack((uv,np.ones(len(uv)))) @ H.T
+    require(np.isfinite(d).all() and np.all(abs(d[:,2])>1e-8),'Invalid projection')
+    return d[:,:2]/d[:,2,None]
+
+def fit(rows,K,D):
+    a=np.asarray(rows,float)
+    require(a.ndim==2 and a.shape[1]==5 and np.isfinite(a).all(),'CSV: u,v,x,y,holdout')
+    uv=undistort(a[:,:2],K,D)
+    xy=a[:,2:4]
+    train=a[:,4]==0
+    require(train.sum()>=9 and (~train).sum()>=3,'Need 9+ fit and 3+ validation points')
+    for pts in (uv,xy):
+        delta=np.linalg.norm(pts[:,None]-pts[None,:],axis=2)
+        np.fill_diagonal(delta,np.inf)
+        require(delta.min()>1.,'Duplicate calibration or validation points')
+    H,m=cv.findHomography(uv[train],xy[train],cv.RANSAC,2.0)
+    require(H is not None and m.sum()>=max(8,0.75*train.sum()),'Too few inliers')
+    err=np.linalg.norm(project(uv,H)-xy,axis=1)
+    hull=cv.convexHull(xy[train][m.ravel()==1].astype('f'))
+    require(cv.contourArea(hull)>1000 and err[~train].max()<=3,'Check independent points or spread')
+    print('Inliers',int(m.sum()),'validation max mm',err[~train].max())
+    return H,hull
+
+def detect(frame,cal,area):
+    require(frame.shape[:2][::-1]==SIZE,'Resolution changed')
+    hsv=cv.cvtColor(frame,cv.COLOR_BGR2HSV)
+    kernel=np.ones((3,3),np.uint8)
+    found=[]
+    for color,bands in HSV.items():
+        mask=np.zeros(frame.shape[:2],np.uint8)
+        for low,high,s,v in bands:
+            mask |= cv.inRange(hsv,(low,s,v),(high,255,255))
+        for op in (cv.MORPH_OPEN,cv.MORPH_CLOSE):
+            mask=cv.morphologyEx(mask,op,kernel)
+        for c in cv.findContours(mask,cv.RETR_EXTERNAL,cv.CHAIN_APPROX_SIMPLE)[0]:
+            if cv.contourArea(c)<area:
+                continue
+            m=cv.moments(c)
+            u,v=[m[k]/m['m00'] for k in ('m10','m01')]
+            label=color
+            if cal is not None:
+                xy=project(undistort([[u,v]],cal['K'],cal['D']),cal['H'])[0]
+                if cv.pointPolygonTest(cal['hull'],tuple(map(float,xy)),False)>=0:
+                    found.append((color,*map(float,xy)))
+                    label+=f' {xy[0]:.1f},{xy[1]:.1f}'
+                else:
+                    label+=' outside'
+            cv.drawContours(frame,[c],-1,(255,255,255),2)
+            cv.putText(frame,label,(int(u),int(v)),cv.FONT_HERSHEY_SIMPLEX,.55,(255,255,255),2)
+    return found
+
+def dist(a,b):
+    return math.dist(a[1:3],b[1:3])
+
+def stable(frames):
+    # Refuse ambiguous matches, flicker, or a moving workpiece.
+    if len(frames)<7 or any(len(f)!=len(frames[0]) for f in frames):
+        return None
+    result=[]
+    for ref in frames[0]:
+        track=[]
+        for frame in frames:
+            match=[p for p in frame if p[0]==ref[0] and dist(p,ref)<5]
+            if len(match)!=1:
+                return None
+            track.append(match[0][1:3])
+        mid=np.median(track,axis=0)
+        if np.linalg.norm(np.array(track)-mid,axis=1).max()>2.5:
+            return None
+        result.append((ref[0],*map(float,mid)))
+    return result
+
+def same(a,b):
+    return len(a)==len(b) and all(sum(p[0]==q[0] and dist(p,q)<3 for q in b)==1 for p in a)
+
+def verify(before,after,src,dst):
+    rest=before.copy()
+    rest.remove(src)
+    near=[p for p in after if dist(p,dst)<10]
+    if len(near)==1 and near[0][0]==src[0] and not any(dist(p,src)<12 for p in after):
+        remaining=after.copy()
+        remaining.remove(near[0])
+        if same(rest,remaining):
+            return 'success'
+    if same(before,after) and not near:
+        return 'retry'
+    return 'uncertain'
+
+def args_line(values):
+    return ' '.join(f'{x:.2f}' for x in values)
+
+def check_stop():
+    if cv.waitKey(1)&255 in (27,ord('q')):
+        raise InterruptedError('Operator stop')
+
+class Link:
+    def __init__(self,port,preview=None):
+        self.preview=preview
+        self.dev=serial.Serial(port,115200,timeout=.15,write_timeout=1)
+        self.dev.reset_input_buffer()
+
+    def ask(self,cmd,expect,timeout=4):
+        require(len(cmd)<126,'Long command')
+        self.dev.write((cmd+'\n').encode('ascii'))
+        limit=time.monotonic()+timeout
+        buf=b''
+        while time.monotonic()<limit:
+            if expect=='DONE' and self.preview:
+                self.preview()
+            check_stop()
+            buf+=self.dev.readline()
+            if not buf.endswith(b'\n'):
+                continue
+            line=buf.decode('ascii','replace').strip()
+            buf=b''
+            if 'ERR ' in line or line.startswith('STOP'):
+                raise RuntimeError(line)
+            if line.startswith(expect):
+                return line
+        raise TimeoutError(cmd)
+
+    def boxes(self,boxes):
+        require(len(boxes)<=16,'More than 16 keep-out boxes')
+        self.ask('CLR','CLEARED')
+        for b in boxes:
+            self.ask('BOX '+args_line(b),'BOXED')
+
+    def cost(self,task,boxes):
+        self.boxes(boxes)
+        resp=self.ask('EST '+task,('COST ','REJECT '))
+        if resp.startswith('REJECT'):
+            print(resp,task)
+            return math.inf
+        return float(resp.split()[1])
+
+    def move(self,task,boxes,cost):
+        self.ask('RDY','READY SORT6')
+        self.boxes(boxes)
+        try:
+            check_stop()
+            self.ask('O '+task,'DONE',cost*1.5+10)
+        except BaseException:
+            self.dev.write(b'S\n')
+            raise
+
+def choose(scene,cfg,link,only=None):
+    lo,bot,hi,top=cfg['pick_rect']
+    best=None
+    for p in scene:
+        color,x,y=p
+        if not (lo<=x<=hi and bot<=y<=top):
+            continue
+        if only and (color!=only[0] or dist(only,p)>3):
+            continue
+        boxes=cfg['boxes'].copy()
+        r=cfg['object_radius']
+        for q in scene:
+            if q is not p:
+                _,a,b=q
+                boxes.append([a-r,b-r,0,a+r,b+r,cfg['object_top']])
+        for xyz in cfg['bins'].get(color,[]):
+            dst=(color,*xyz[:2])
+            if any(dist(q,dst)<cfg['clearance'] for q in scene):
+                continue
+            task=args_line([x,y,cfg['pick_z'],0,*xyz,0,cfg['grip'][color]])
+            cost=link.cost(task,boxes)
+            if math.isfinite(cost) and (best is None or cost<best[0]):
+                best=(cost,task,boxes,p,dst)
+    return best
+
+def cycle(snapshot,cfg,link):
+    original=None
+    for attempt in range(1+cfg['retries']):
+        scene=snapshot()
+        choice=choose(scene,cfg,link,original)
+        if not choice:
+            if original:
+                raise RuntimeError('Retry no longer valid')
+            return False
+        cost,task,boxes,src,dst=choice
+        require(same(scene,snapshot()),'Scene changed during planning')
+        print('Attempt',attempt+1,'seconds',cost,'O',task,flush=True)
+        link.move(task,boxes,cost)
+        state=verify(scene,snapshot(),src,dst)
+        print('Verification:',state,flush=True)
+        if state=='success':
+            return True
+        if state!='retry':
+            raise RuntimeError('Uncertain result. Inspect source and bin')
+        original=src
+    raise RuntimeError('Retry limit reached')
+
+def validate(cfg,cal):
+    require(cfg['commissioned'] is True,'Confirm calibration and geometry in station.json')
+    require(isinstance(cfg['retries'],int) and 0<=cfg['retries']<=2,'Retry count 0..2')
+    require(0<cfg['object_radius']<50 and 0<cfg['object_top']<300 and
+            0<cfg['min_area'] and cfg['clearance']>=35,'Invalid object settings')
+    require(0<cfg['pick_z']<300 and len(cfg['boxes'])<=16,'Invalid station')
+    for b in cfg['boxes']:
+        require(len(b)==6 and all(b[i]<b[i+3] for i in range(3)),'Bad box')
+    x,y,X,Y=cfg['pick_rect']
+    require(x<X and y<Y,'Bad pick area')
+    def inside(u,v):
+        require(cv.pointPolygonTest(cal['hull'],(float(u),float(v)),True)>=5,'Outside calibrated region')
+    for u in (x,X):
+        for v in (y,Y):
+            inside(u,v)
+    slots=[]
+    for color,points in cfg['bins'].items():
+        require(color in HSV and 0<cfg['grip'][color]<=56,'Invalid color or closing angle')
+        for u,v,z in points:
+            inside(u,v)
+            require(0<z<300 and math.hypot(max(0,x-u,u-X),max(0,y-v,v-Y))>=cfg['clearance'],
+                    'Bin too near source')
+            require(all(math.dist((u,v),s)>=cfg['clearance'] for s in slots),'Overlapping bins')
+            slots.append((u,v))
+    require(slots,'No bins')
+
+def main():
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--camera',type=int,default=0)
+    parser.add_argument('--calibrate',type=Path,help='Folder of chessboard images')
+    parser.add_argument('--points',type=Path,default=ROOT/'points.csv')
+    parser.add_argument('--grid',nargs=2,type=int,default=(9,6))
+    parser.add_argument('--square',type=float,default=20)
+    parser.add_argument('--mark',type=Path,help='CSV of x_mm,y_mm,holdout in click order')
+    parser.add_argument('--port',help='Explicitly enable serial control, e.g. COM5')
+    parser.add_argument('--station',type=Path,default=ROOT/'station.json')
+    parser.add_argument('--cal',type=Path,default=ROOT/'camera.npz')
+    opt=parser.parse_args()
+    if opt.mark:
+        frame=cv.imread(str(ROOT/'plane.png'))
+        require(frame is not None and frame.shape[:2][::-1]==SIZE,'Press P in preview first')
+        with opt.mark.open(encoding='utf-8-sig') as f:
+            marks=list(csv.reader(f))[1:]
+        require(len(marks)>=12,'At least 12 marks')
+        clicks=[]
+        def click(event,x,y,flags,data):
+            if event==cv.EVENT_LBUTTONDOWN and len(clicks)<len(marks):
+                clicks.append((x,y))
+        cv.namedWindow('Points')
+        cv.setMouseCallback('Points',click)
+        while True:
+            view=frame.copy()
+            for i,pt in enumerate(clicks):
+                cv.circle(view,pt,4,(0,255,255),-1)
+            text='ENTER save' if len(clicks)==len(marks) else 'Next XY: '+str(marks[len(clicks)][:2])
+            cv.putText(view,text+'  U undo',(10,32),cv.FONT_HERSHEY_SIMPLEX,.8,(0,255,0),2)
+            cv.imshow('Points',view)
+            k=cv.waitKey(20)&255
+            if k==27: return
+            if k==ord('u') and clicks: clicks.pop()
+            if k in (10,13) and len(clicks)==len(marks): break
+        with opt.points.open('w',newline='') as f:
+            writer=csv.writer(f)
+            writer.writerow(['u','v','x_mm','y_mm','holdout'])
+            for uv,mark in zip(clicks,marks):writer.writerow([*uv,*mark])
+        return
+    if opt.calibrate:
+        require(opt.square>0 and min(opt.grid)>=3,'Check grid and square sizes')
+        K,D=intrinsics(opt.calibrate,tuple(opt.grid),opt.square)
+        with opt.points.open(encoding='utf-8-sig') as f:
+            rows=list(csv.reader(f))[1:]
+        H,hull=fit(rows,K,D)
+        np.savez(opt.cal,K=K,D=D,H=H,hull=hull,camera=opt.camera)
+        print('Saved',opt.cal)
+        return
+    cal=np.load(opt.cal) if opt.cal.exists() else None
+    cfg=json.loads(opt.station.read_text(encoding='utf-8-sig'))
+    if cal is not None:
+        require(int(cal['camera'])==opt.camera,'Camera index mismatch')
+    if opt.port:
+        require(cal is not None,'Missing calibration for this camera')
+        validate(cfg,cal)
+    cap=cv.VideoCapture(opt.camera)
+    link=None
+    try:
+        cap.set(cv.CAP_PROP_FRAME_WIDTH,SIZE[0])
+        cap.set(cv.CAP_PROP_FRAME_HEIGHT,SIZE[1])
+        def read():
+            ok,frame=cap.read()
+            require(ok,'Camera unavailable')
+            return frame
+        def snapshot():
+            start=time.monotonic()
+            frames=[]
+            while time.monotonic()-start<7:
+                check_stop()
+                frame=read()
+                # Keep draining buffered frames while the camera settles.
+                if time.monotonic()-start<1:
+                    continue
+                frames.append(detect(frame,cal,cfg['min_area']))
+                cv.imshow('Robot5',frame)
+                frames=frames[-7:]
+                result=stable(frames)
+                if result is not None:
+                    return result
+            raise RuntimeError('No stable scene')
+        mode='PREVIEW ONLY'
+        if opt.port:
+            def monitor():
+                image=read()
+                cv.putText(image,'MOVING - ESC requests stop',(20,35),cv.FONT_HERSHEY_SIMPLEX,.75,(0,180,255),2)
+                cv.imshow('Robot5',image)
+            link=Link(opt.port,monitor)
+            link.ask('RDY','READY SORT6')
+            mode='SPACE: one | A: auto | ESC: stop'
+        autosort=False
+        while True:
+            im=read()
+            detect(im,cal,cfg['min_area'])
+            cv.putText(im,'AUTO - ESC to stop' if autosort else mode,(20,35),cv.FONT_HERSHEY_SIMPLEX,.75,(255,255,255),2)
+            cv.imshow('Robot5',im)
+            key=cv.waitKey(15)&255
+            if key in (27,ord('q')):
+                break
+            if key==ord('c'):
+                folder=ROOT/'boards'
+                folder.mkdir(exist_ok=True)
+                cv.imwrite(str(folder/f'{time.time_ns()}.png'),read())
+            if key==ord('p'):
+                cv.imwrite(str(ROOT/'plane.png'),read())
+            if link and (autosort or key in (32,ord('a'))):
+                autosort=autosort or key==ord('a')
+                if not cycle(snapshot,cfg,link):
+                    print('No feasible pick or no free bin')
+                    autosort=False
+    finally:
+        if link:
+            link.dev.close()
+        cap.release()
+        cv.destroyAllWindows()
+
+if __name__=='__main__':
+    main()

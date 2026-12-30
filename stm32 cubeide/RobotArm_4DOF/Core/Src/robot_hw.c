@@ -19,14 +19,12 @@
 extern USBD_HandleTypeDef hUsbDeviceFS;
 
 /* ============================== PWM SERVO ============================== */
-/* k = 0..4 -> thanh ghi CCR tuong ung */
+/* Map 1-based joint numbers to zero-based command slots. */
+#define PWM_REGISTER(j,label,pad,pin,timer,ch) [j-1] = &TIM##timer->CCR##ch,
 static volatile uint32_t *const CCR[5] = {
-  &TIM3->CCR2,   /* M1 de        PB5 */
-  &TIM4->CCR1,   /* M2 vai chinh PB6 */
-  &TIM4->CCR2,   /* M3 vai phu   PB7 */
-  &TIM4->CCR3,   /* M4 co tay    PB8 */
-  &TIM4->CCR4    /* M5 kep       PB9 */
+  ROBOT_SERVO_MAP(PWM_REGISTER)
 };
+#undef PWM_REGISTER
 
 static uint32_t timerClockHz(void)
 {
@@ -44,10 +42,10 @@ static void pwmInit(void)
 
   /* chan: PB5 = TIM3_CH2 (AF2), PB6..PB9 = TIM4_CH1..CH4 (AF2) */
   g.Mode = GPIO_MODE_AF_PP; g.Pull = GPIO_NOPULL; g.Speed = GPIO_SPEED_FREQ_LOW;
-  g.Pin = GPIO_PIN_5; g.Alternate = GPIO_AF2_TIM3;
-  HAL_GPIO_Init(GPIOB, &g);
-  g.Pin = GPIO_PIN_6 | GPIO_PIN_7 | GPIO_PIN_8 | GPIO_PIN_9; g.Alternate = GPIO_AF2_TIM4;
-  HAL_GPIO_Init(GPIOB, &g);
+  #define PWM_GPIO(j,label,pad,pin,timer,ch) \
+    g.Pin = GPIO_PIN_##pin; g.Alternate = GPIO_AF2_TIM##timer; HAL_GPIO_Init(GPIOB, &g);
+  ROBOT_SERVO_MAP(PWM_GPIO)
+  #undef PWM_GPIO
 
   uint32_t psc = timerClockHz() / 1000000u - 1u;     /* 1 tick = 1 us */
   TIM_TypeDef *t[2] = {TIM3, TIM4};
@@ -162,7 +160,8 @@ void hw_poll(void)
     txTail = txHead;                                  /* chua cam USB -> xoa dem */
     return;
   }
-  if (txTail == txHead) return;
+  /* CDC retains txPkt until the USB transfer completes. */
+  if (txTail == txHead || ((USBD_CDC_HandleTypeDef*)hUsbDeviceFS.pClassData)->TxState) return;
   uint16_t n = 0, t = txTail;
   while (t != txHead && n < 63u) { txPkt[n++] = txBuf[t]; t = (uint16_t)((t + 1u) % TX_SIZE); }
   if (CDC_Transmit_FS(txPkt, n) == USBD_OK) txTail = t;   /* BUSY -> gui lai lan sau */

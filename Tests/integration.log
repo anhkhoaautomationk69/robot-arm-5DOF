@@ -1,0 +1,15 @@
+Inliers 15 validation max mm 1.0913087023260633e-05
+Attempt 1 seconds 8 O 159.77 -59.85 80.00 0.00 185.00 70.00 80.00 0.00 16.00
+Verification: retry
+Attempt 2 seconds 8 O 159.77 -59.85 80.00 0.00 185.00 70.00 80.00 0.00 16.00
+Verification: success
+Attempt 1 seconds 8 O 159.77 -59.85 80.00 0.00 185.00 70.00 80.00 0.00 16.00
+Verification: retry
+Attempt 2 seconds 8 O 159.77 -59.85 80.00 0.00 185.00 70.00 80.00 0.00 16.00
+Verification: retry
+PASS RANSAC, holdout, HSV, stability, ranking, occupancy, verification, retry cap
+Attempt 1 seconds 11.48 O 159.77 -59.85 80.00 0.00 185.00 70.00 80.00 0.00 16.00
+Verification: success
+REJECT 12 1 159.77 -59.85 80.00 0.00 185.00 70.00 80.00 0.00 16.00
+REJECT 12 5 129.79 -125.28 80.00 0.00 110.00 150.00 80.00 0.00 16.00
+PASS Python -> firmware EST / BOX / O -> DONE -> verification

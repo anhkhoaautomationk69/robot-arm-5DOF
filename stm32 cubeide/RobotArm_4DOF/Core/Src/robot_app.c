@@ -1,7 +1,4 @@
-/*
- * robot_app.c - ROBOT ARM 4 DOF tren STM32 (port tu robot_arm_arduino.ino, cung thuat toan + cung lenh)
- * ---------------------------------------------------------------------------
- *  - Dong hoc: robot_kin.c (bang DH, FK, IK atan2, gioi han) - giong 5 file MATLAB trong kinematics.
+/* Full Robot - 5 Servos. Joint commands are offsets from Isometric Home.
  *  - Quy dao: noi suy QUINTIC tung khop (doan di chuyen tu do) va QUINTIC theo DUONG THANG cua TCP
  *    (IK moi chu ky 20 ms) cho doan ha / nhac / khep / mo - giong robot_arm_pick_place_demo.m.
  *  - Camera: laptop chay camera_detect_color_code_robot.py, gui "V MAU cx cy" -> homography pixel -> mm
@@ -82,30 +79,31 @@ typedef struct {
   float  pickZ;         /* do cao TCP khi gap (mm) */
   float  bin[4][6];     /* o dat moi mau: x y z gKep dx dy */
 } Store;
-#define MAGIC 0xB10Eu
+#define MAGIC 0xB51Au /* Do not load calibration or tasks of the previous arm. */
 static Store st;
 
 /* HIEU CHUAN MAC DINH SUY RA TU BANG DH + MO HINH SOLIDWORKS (giong ban Arduino):
  *  center = 1500 us (lap tay don o tu the home DH bang lenh Z), usPerDeg = 2000/180,
- *  dir: huong truc servo trong CAD so voi chieu duong khop DH (quy uoc: tang xung = quay theo chieu
- *  kim dong ho khi nhin vao mat horn):  M1 -1 | M2 -1 | M3 +1 | M4 -1 | M5 -1.  Sai chieu -> lenh Y k. */
-static const int8_t DIR_CAD[5] = {-1, -1, +1, -1, -1};
+ *  Provisional directions assuming increasing pulse is clockwise at the horn.
+ * CAD shaft normals: +Z, -Y, -Y, +tool, +tool. Verify on actual motors. */
+static const int8_t DIR_CAD[5] = {-1, -1, -1, -1, +1};
 
 static void setDefaults(void)
 {
   memset(&st, 0, sizeof st);
   st.magic = MAGIC;
   for (int k = 0; k < 5; k++) { st.center[k] = 1500.0f; st.usPerDeg[k] = 2000.0f / 180.0f; st.dir[k] = DIR_CAD[k]; }
-  static const Task def[4] = {                        /* 4 vat mau giong robot_arm_pick_place_demo.m */
-    {{240, -110,  85},   0, {220,  120,  90},   0, 40},
-    {{280,  -40, 110},  30, {200,  150,  80}, -45, 35},
-    {{210, -150,  90}, -30, {270,   80, 130},  60, 45},
-    {{300,   30, 100},  90, {200, -130,  75},   0, 30}};
+  /* Reachable examples only. Replace with measured workcell points. */
+  static const Task def[4] = {
+    {{160,-90,85},0,{145,105,90},0,40},
+    {{185,-45,110},30,{110,150,80},-45,35},
+    {{125,-125,90},-30,{185,70,130},60,45},
+    {{205,0,100},45,{75,185,85},0,30}};
   st.nTasks = 4;
   for (int i = 0; i < 4; i++) st.task[i] = def[i];
   st.hOk = 0; st.pickZ = 80.0f;
-  static const float b[4][6] = {{230, 120, 80, 16, 30, 0}, {200, 160, 80, 16, 30, 0},
-                                {270,  90, 80, 16, 30, 0}, {170, 190, 80, 16, 30, 0}};
+  static const float b[4][6] = {{185,70,80,16,-30,0},{145,105,80,16,-30,0},
+                                {110,150,80,16,-30,0},{75,185,80,16,-30,0}};
   memcpy(st.bin, b, sizeof b);
 }
 static uint8_t saveStore(void) { return hw_store_save(&st, sizeof st); }
@@ -116,11 +114,14 @@ static void printErr(uint8_t code)
   P("ERR ");
   switch (code) {
     case 1: case 2: case 3: case 4: P("q"); PI(code); PL(" vuot gioi han"); break;
-    case 5:  PL("|q3 - q2| > 60 (khuyu gap/duoi qua muc)"); break;
-    case 6:  PL("co tay thap hon 65 mm (cham mat ban)"); break;
+    case 5:  PL("khuyu ngoai mien"); break;
+    case 6:  PL("co tay duoi 65 mm hoac TCP duoi mat ban"); break;
     case 7:  PL("g ngoai [0, 56]"); break;
+    case 8:  PL("tham so khong hop le"); break;
+    case 9:  PL("xung vuot bien hieu chuan"); break;
     case 10: PL("TCP qua gan truc de"); break;
     case 11: PL("ngoai tam voi"); break;
+    case 12: PL("COLLISION"); break;
     case 20: PL("servo chua bat (gui A)"); break;
     case 21: PL("dang chuyen dong (gui S de dung)"); break;
     case 22: PL("lenh sai / thieu tham so"); break;
@@ -218,6 +219,58 @@ static uint8_t makeStep(const Task *tk, uint8_t step, const float qS[5], Seg *s)
   return 22;
 }
 
+/* Conservative segment vs inflated axis-aligned box, all dimensions mm. */
+typedef struct { float lo[3], hi[3]; } KeepOut;
+static KeepOut obstacles[16];
+static unsigned obstacleCount;
+static int intersects(const float a[3],const float b[3],float r,const KeepOut *box)
+{
+  float lo=0, hi=1;
+  for(int j=0;j<3;j++){
+    float d=b[j]-a[j], x=box->lo[j]-r-a[j], y=box->hi[j]+r-a[j];
+    if(fabsf(d)<1e-5f){ if(x>0 || y<0) return 0; continue; }
+    x/=d; y/=d;
+    lo=fmaxf(lo,fminf(x,y)); hi=fminf(hi,fmaxf(x,y));
+    if(lo>hi) return 0;
+  }
+  return 1;
+}
+static int collision(const float q[5])
+{
+  const KeepOut base={{-65,-65,0},{65,65,65}};
+  float t=q[0]*D2R, c=cosf(t), s=sinf(t), u=(E2H+q[1])*D2R;
+  float v=(E3H+q[1]+q[2])*D2R;
+  float p[4][3]={{0,0,LD1}};
+  float re=LA1+LA2*cosf(u);
+  p[1][0]=re*c-LD3*s; p[1][1]=re*s+LD3*c; p[1][2]=LD1+LA2*sinf(u);
+  rk_fk(q,q[4],p[3]);
+  float axis[3]={c*cosf(v),s*cosf(v),sinf(v)};
+  for(int k=0;k<3;k++){
+    p[2][k]=p[3][k]-(LD4-WRIST_D)*axis[k];
+    p[3][k]+=15*axis[k]; /* include fingertips */
+  }
+  const float radius[3]={25,24,30};
+  for(int i=0;i<3;i++){
+    float r=radius[i]+3;
+    if(fminf(p[i][2],p[i+1][2])<=r) return 1;
+    if(i && intersects(p[i],p[i+1],r,&base)) return 1;
+    for(unsigned j=0;j<obstacleCount;j++)
+      if(intersects(p[i],p[i+1],r,&obstacles[j])) return 1;
+  }
+  /* Tool vs upper arm. Bound missed distance between 10 mm samples. */
+  for(int j=0;j<=11;j++){
+    float d=0,l=0,w[3],a[3];
+    for(int k=0;k<3;k++){
+      w[k]=p[0][k]+(p[1][k]-p[0][k])*j/11.0f-p[2][k];
+      a[k]=p[3][k]-p[2][k]; d+=w[k]*a[k]; l+=a[k]*a[k];
+    }
+    float h=fminf(1,fmaxf(0,d/l)), dist=0;
+    for(int k=0;k<3;k++){float e=w[k]-h*a[k]; dist+=e*e;}
+    if(dist<63*63) return 1;
+  }
+  return 0;
+}
+
 static uint8_t evalSeg(const Seg *s, float tau, float q[5])
 {
   float u = quintic(tau);
@@ -231,36 +284,71 @@ static uint8_t evalSeg(const Seg *s, float tau, float q[5])
     if (e) return e;
     q[4] = g;
   }
-  return rk_qok(q);
+  uint8_t status = rk_qok(q);
+  if (status) return status;
+  if (collision(q)) return 12;
+  for (int k=0; k<5; ++k) {
+    float us=st.center[k]+st.dir[k]*st.usPerDeg[k]*q[k];
+    if (!isfinite(us) || us<SERVO_US_MIN-0.01f || us>SERVO_US_MAX+0.01f) return RK_E_PWM;
+  }
+  return RK_OK;
 }
-static uint8_t checkSeg(const Seg *s)                 /* kiem tra ca doan (17 mau) truoc khi chay */
+/* Quintic extrema and finite differences of the actual IK path in normalized time. */
+static float planTime;
+static float durations[MAXT*8+1];
+static uint8_t checkSeg(Seg *s)
 {
-  float q[5];
-  for (int i = 0; i <= 16; i++) { uint8_t e = evalSeg(s, (float)i / 16.0f, q); if (e) return e; }
-  return 0;
+  const float vmax[5]={65,45,50,75,65}, amax[5]={130,90,100,150,130};
+  enum { N=48 };
+  float q[5],prev[5]={0},dq[5]={0},first[5]={0};
+  if(!isfinite(s->T) || s->T<=0 || s->T>600) return RK_E_INVALID;
+  float t=0.36f;
+  for(int i=0;i<=N;i++){
+    uint8_t e=evalSeg(s,(float)i/N,q);
+    if(e) return e;
+    for(int k=0;k<5;k++){
+      if(!i) first[k]=q[k];
+      float v=(q[k]-prev[k])*N;
+      if(i && s->type==SEG_LINE){
+        t=fmaxf(t,1.10f*fabsf(v)/vmax[k]);
+        if(i>1) t=fmaxf(t,sqrtf(1.15f*fabsf(v-dq[k])*N/amax[k]));
+      }
+      if(i==N){
+        float delta=fabsf(q[k]-first[k]);
+        t=fmaxf(t,1.875f*delta/vmax[k]);
+        t=fmaxf(t,sqrtf(5.773503f*delta/amax[k]));
+      }
+      prev[k]=q[k];dq[k]=v;
+    }
+  }
+  float step=ROBOT_TICK_MS/1000.0f;
+  s->T=ceilf(fmaxf(t,s->T)*timeScale/step)*step;
+  return RK_OK;
 }
-
 static const Task *curTask(void) { return progMode ? &single : &st.task[progTask]; }
 static uint8_t nTaskRun(void)    { return progMode ? 1 : st.nTasks; }
 
 static uint8_t checkProgram(uint8_t *badTask, uint8_t *badStep)   /* kiem tra TOAN BO truoc khi chay */
 {
   float qS[5]; memcpy(qS, qCur, sizeof qS);
-  Seg s;
+  Seg s; planTime=0;
   for (uint8_t t = 0; t < nTaskRun(); t++) {
     const Task *tk = progMode ? &single : &st.task[t];
     for (uint8_t i = 0; i < 8; i++) {
       *badTask = (uint8_t)(t + 1); *badStep = (uint8_t)(i + 1);
       uint8_t e = makeStep(tk, i, qS, &s); if (e) return e;
       e = checkSeg(&s); if (e) return e;
+      durations[8*t+i]=s.T; planTime+=s.T;
       evalSeg(&s, 1.0f, qS);
     }
   }
   homeSeg(&s, qS, T_MOVE); *badStep = 9;
-  return checkSeg(&s);
+  uint8_t err=checkSeg(&s);
+  if(!err){durations[8*nTaskRun()]=s.T; planTime+=s.T;}
+  return err;
 }
 
-static void startSeg(const Seg *s) { seg = *s; seg.T *= timeScale; segT0 = lastTick; }  /* dung luoi 20 ms */
+static void startSeg(const Seg *s) { seg = *s; segT0 = hw_millis(); }  /* dung luoi 20 ms */
 
 static void stopAll(const char *why)
 {
@@ -273,8 +361,8 @@ static void printTestMsg(int k)
 {
   switch (k) {
     case 0: PL("KHOP 1 (de, M1) +20 do: tay gap phai quay sang TRAI robot (nguoc kim dong ho nhin tu tren)"); break;
-    case 1: PL("KHOP 2 (vai, M2) +20 do: canh tay tren phai NANG LEN"); break;
-    case 2: PL("KHOP 3 (khuyu, M3) +20 do: cang tay phai NANG LEN"); break;
+    case 1: PL("KHOP 2 (vai, M2) +20 do: goc canh tay tren TANG tu 114 do (khuyu lui va ha)"); break;
+    case 2: PL("KHOP 3 (khuyu, M3) +20 do: cang tay NANG tuong doi voi canh tay tren"); break;
     case 3: PL("KHOP 4 (co tay, M4) +20 do: tay gap xoay THEO kim dong ho khi nhin tu co tay ra dau ngon"); break;
     default: PL("KHOP 5 (kep, M5) +20 do: hai ngon phai KHEP LAI"); break;
   }
@@ -321,9 +409,9 @@ static void tick(void)
   if (progTask < nTaskRun()) {
     if (progStep == 0) { P("VAT "); PI(progTask + 1); PL(""); }
     if ((e = makeStep(curTask(), progStep, qS, &s))) { printErr(e); stopAll("loi IK"); return; }
-    startSeg(&s);
+    s.T=durations[8*progTask+progStep]; startSeg(&s);
   } else if (progTask == nTaskRun()) {
-    homeSeg(&s, qS, T_MOVE); startSeg(&s); progTask++;                 /* ve home */
+    homeSeg(&s, qS, durations[8*progTask]); startSeg(&s); progTask++;                 /* ve home */
   } else {
     seg.type = SEG_NONE; progRun = 0;
     if (pendingBin >= 0) { binCount[pendingBin]++; pendingBin = -1; }
@@ -342,6 +430,7 @@ static uint8_t runProgram(uint8_t mode)
   progTask = 0; progStep = 0; progRun = 1;
   Seg s; e = makeStep(curTask(), 0, qCur, &s);
   if (e) { printErr(e); progRun = 0; return 0; }
+  s.T=durations[0];
   PL("OK"); PL("VAT 1");
   startSeg(&s);
   return 1;
@@ -419,10 +508,12 @@ static void printCam(void)
 
 static uint8_t visionPick(const char *col, float u, float v)
 {
+  if (seg.type != SEG_NONE) { printErr(21); return 0; }
   int ci = colorIndex(col);
   if (ci < 0) { printErr(23); return 0; }
   if (!st.hOk) { printErr(24); return 0; }
   float x, y; pxToMm(u, v, &x, &y);
+  if (!isfinite(x) || !isfinite(y) || hypotf(x,y)>300) { printErr(11); return 0; }
   for (int b = 0; b < 4; b++)                         /* vat dang nam trong o dat -> bo qua */
     for (int j = 0; j <= binCount[b]; j++) {
       float bx = st.bin[b][0] + j * st.bin[b][4], by = st.bin[b][1] + j * st.bin[b][5];
@@ -442,14 +533,21 @@ static uint8_t visionPick(const char *col, float u, float v)
 }
 
 /* ============================== LENH ============================== */
-static char  lineBuf[128]; static uint16_t lineLen = 0;
+static char  lineBuf[128]; static uint16_t lineLen = 0; static uint8_t overflow = 0;
 static float arg[12]; static uint8_t nArg = 0;
 
-static void parseArgs(char *s)
+static uint8_t parseArgs(char *s)
 {
   nArg = 0;
   char *tk = strtok(s, " ,\t");
-  while (tk && nArg < 12) { arg[nArg++] = strtof(tk, NULL); tk = strtok(NULL, " ,\t"); }
+  while (tk && nArg < 12) {
+    char *end;
+    float v = strtof(tk, &end);
+    if (*end || !isfinite(v) || fabsf(v)>1000000.0f) { nArg=0; return 0; }
+    arg[nArg++] = v;
+    tk = strtok(NULL, " ,\t");
+  }
+  return tk == NULL;
 }
 
 static void printQ(void)
@@ -458,6 +556,7 @@ static void printQ(void)
   P("q = "); for (int k = 0; k < 4; k++) { PF(qCur[k], 2); PC(' '); }
   P("| g = "); PF(qCur[4], 1);
   P(" | TCP = "); for (int k = 0; k < 3; k++) { PF(p[k], 1); PC(' '); }
+  P("| gap mm = "); PF(rk_gap(qCur[4]),2); PC(32);
   P("| servo "); P(attached ? "BAT" : "TAT");
   PL(seg.type == SEG_NONE ? " | dung" : " | dang chay");
 }
@@ -472,11 +571,20 @@ static void printTask(int i)
   PC(' '); PF(t->psiPlace, 1); PC(' '); PF(t->gClose, 1); PL("");
 }
 
+static void printMap(void)
+{
+  PL("V2.3 J1=POWER ONLY | J2 groups: S +5V GND | 50 Hz");
+  #define MAP_ROW(j,label,pad,pin,timer,ch) \
+    PL("Joint " #j " M" #j " " label " J2." #pad " PB" #pin " TIM" #timer "_CH" #ch);
+  ROBOT_SERVO_MAP(MAP_ROW)
+  #undef MAP_ROW
+}
+
 static void printHelp(void)
 {
-  PL("Lenh: M A D H J X L G O P S ? F | hieu chuan DH: Z I Y E | thu cong: U C K W R | T N Q | camera: V B CP CH CV PX ZP ZB");
-  PL("Lan dau: Z (lap tay don o home) -> I (kiem tra chieu) -> H -> P");
-  PL("Vi du: A | H | J 20 10 -10 -30 0 | X 240 -110 135 0 0 | O 240 -110 85 0 220 120 90 0 40 | P");
+  PL("Lenh: M MAP RDY EST BOX CLR A D H J X L G O P S ? F | hieu chuan DH: Z I Y E | thu cong: U C K W R | T N Q | camera: V B CP CH CV PX ZP ZB");
+  PL("Lan dau: Z (lap tay don o home) -> I (kiem tra chieu) -> H. Do lai toa do truoc khi chay P");
+  PL("Vi du: A | H | J 20 10 -10 -30 0 | X 160 -90 135 0 0 | O 160 -90 85 0 145 105 90 0 40 | P");
 }
 
 static void handleCam(const char *w, char *rest)      /* V, B, CP, CH, CV, PX, ZP, ZB */
@@ -486,7 +594,7 @@ static void handleCam(const char *w, char *rest)      /* V, B, CP, CH, CV, PX, Z
     if (!col) { printErr(22); return; }
     char *r = strtok(NULL, "");
     char empty[1] = {0};
-    parseArgs(r ? r : empty);
+    if (!parseArgs(r ? r : empty)) { printErr(22); return; }
     if (w[0] == 'V') {
       if (nArg < 2) { printErr(22); return; }
       if (!attached) { printErr(20); return; }
@@ -499,9 +607,10 @@ static void handleCam(const char *w, char *rest)      /* V, B, CP, CH, CV, PX, Z
     }
     return;
   }
-  parseArgs(rest);
+  if (!parseArgs(rest)) { printErr(22); return; }
   if (!strcmp(w, "CP")) {
     if (nArg < 5 || arg[0] < 1 || arg[0] > 4) { printErr(22); return; }
+    st.hOk = 0;
     for (int j = 0; j < 4; j++) st.cp[(int)arg[0] - 1][j] = arg[1 + j];
     PL("OK");
   } else if (!strcmp(w, "CH")) {
@@ -511,6 +620,7 @@ static void handleCam(const char *w, char *rest)      /* V, B, CP, CH, CV, PX, Z
     for (int i = 0; i < 4; i++) {
       float x, y; pxToMm(st.cp[i][0], st.cp[i][1], &x, &y);
       float d = hypotf(x - st.cp[i][2], y - st.cp[i][3]);
+      if (!isfinite(d) || d>1.0f) { st.hOk=0; printErr(24); return; }
       if (d > e) e = d;
     }
     P("OK homography, sai so tai 4 diem: "); PF(e, 3); PL(" mm (gui W de luu)");
@@ -519,6 +629,7 @@ static void handleCam(const char *w, char *rest)      /* V, B, CP, CH, CV, PX, Z
   } else if (!strcmp(w, "PX")) {
     if (nArg < 2 || !st.hOk) { printErr(st.hOk ? 22 : 24); return; }
     float x, y; pxToMm(arg[0], arg[1], &x, &y);
+    if (!isfinite(x) || !isfinite(y) || hypotf(x,y)>300) { printErr(11); return; }
     float p[3] = {x, y, st.pickZ}, q[4];
     uint8_t e = rk_ik(p, 0, 0, q);
     P("PX -> x = "); PF(x, 1); P(" y = "); PF(y, 1);
@@ -540,9 +651,37 @@ static void handle(char *line)
   char word[4] = {0}; int n = 0;
   while (line[n] && line[n] != ' ' && line[n] != ',' && n < 3) { word[n] = (char)toupper((unsigned char)line[n]); n++; }
   char *rest = line + n;
+  if (seg.type!=SEG_NONE && strcmp(word,"S") && strcmp(word,"D") &&
+      strcmp(word,"MAP") && strcmp(word,"M") && strcmp(word,"K")) {printErr(21);return;}
+  if (!strcmp(word,"RDY") && !*rest) {
+    if (!attached) {printErr(20);return;}
+    for(int j=0;j<5;j++){
+      if(fabsf(qCur[j])>0.05f || usOut[j]!=toMicros(j,qCur[j])){printErr(22);return;}
+    }
+    PL("READY SORT6");return;
+  }
+  if (!strcmp(word,"CLR") && !*rest) {obstacleCount=0;PL("CLEARED");return;}
+  if (!strcmp(word,"BOX")) {
+    if (!parseArgs(rest) || nArg!=6 || obstacleCount>=16) {printErr(22);return;}
+    KeepOut box;
+    for(int k=0;k<3;k++){
+      if(arg[k]>=arg[k+3]){printErr(22);return;}
+      box.lo[k]=arg[k];box.hi[k]=arg[k+3];
+    }
+    obstacles[obstacleCount++]=box;PL("BOXED");return;
+  }
+  if (!strcmp(word,"EST")) {
+    if(!parseArgs(rest)||nArg!=9){printErr(22);return;}
+    Task candidate={{arg[0],arg[1],arg[2]},arg[3],{arg[4],arg[5],arg[6]},arg[7],arg[8]};
+    single=candidate;progMode=1;
+    uint8_t bt=0,bs=0,err=checkProgram(&bt,&bs);
+    if(err){P("REJECT ");PI(err);PC(' ');PI(bs);PL("");return;}
+    P("COST ");PF(planTime,3);PL("");return;
+  }
+  if (!strcmp(word, "MAP") && (!*rest || *rest == ' ')) { printMap(); return; }
   if (n == 2 || n == 3 || word[0] == 'V' || word[0] == 'B') { handleCam(word, rest); return; }
   char c = word[0];
-  parseArgs(rest);
+  if (!parseArgs(rest)) { printErr(22); return; }
   Seg s; memset(&s, 0, sizeof s);
   float q[4]; uint8_t e;
   switch (c) {
@@ -550,36 +689,42 @@ static void handle(char *line)
     case 'A': attachAll(); PL("OK servo BAT"); break;
     case 'D': stopAll(""); detachAll(); PL("OK servo TAT"); break;
     case 'S': stopAll("theo lenh"); break;
-    case 'H': homeSeg(&s, qCur, nArg >= 1 ? arg[0] : 2.0f); runSingle(&s); break;
+    case 'H': homeSeg(&s, qCur, nArg >= 1 ? arg[0] : T_MOVE); runSingle(&s); break;
     case 'J':
       if (nArg < 5) { printErr(22); break; }
-      s.type = SEG_JOINT; s.T = nArg >= 6 ? arg[5] : 2.0f;
+      s.type = SEG_JOINT; s.T = nArg >= 6 ? arg[5] : T_MOVE;
       for (int k = 0; k < 5; k++) { s.qA[k] = qCur[k]; s.qB[k] = arg[k]; }
       runSingle(&s); break;
     case 'X':
       if (nArg < 5) { printErr(22); break; }
       if ((e = rk_ik(arg, arg[3], arg[4], q))) { printErr(e); break; }
-      s.type = SEG_JOINT; s.T = nArg >= 6 ? arg[5] : 2.0f;
+      s.type = SEG_JOINT; s.T = nArg >= 6 ? arg[5] : T_MOVE;
       for (int k = 0; k < 4; k++) { s.qA[k] = qCur[k]; s.qB[k] = q[k]; }
       s.qA[4] = qCur[4]; s.qB[4] = arg[4];
       runSingle(&s); break;
     case 'L': {
       if (nArg < 5) { printErr(22); break; }
       float p0[3]; rk_fk(qCur, qCur[4], p0);
-      lineSeg(&s, p0, arg, qCur[3], arg[3], qCur[4], arg[4], nArg >= 6 ? arg[5] : 1.0f);
+      lineSeg(&s, p0, arg, qCur[3], arg[3], qCur[4], arg[4], nArg >= 6 ? arg[5] : T_LINE);
       runSingle(&s); break; }
     case 'G': {
       if (nArg < 1) { printErr(22); break; }
-      float p0[3]; rk_fk(qCur, qCur[4], p0);
-      lineSeg(&s, p0, p0, qCur[3], qCur[3], qCur[4], arg[0], nArg >= 2 ? arg[1] : T_GRIP);
+      /* Symmetric racks: no need to solve IK or move any arm joint. */
+      s.type = SEG_JOINT; s.T = nArg >= 2 ? arg[1] : T_GRIP;
+      for (int k=0; k<5; ++k) s.qA[k]=s.qB[k]=qCur[k];
+      s.qB[4]=arg[0];
       runSingle(&s); break; }
     case 'O':
+      if (seg.type != SEG_NONE) { printErr(21); break; }
       if (nArg < 9) { printErr(22); break; }
       for (int k = 0; k < 3; k++) { single.pick[k] = arg[k]; single.place[k] = arg[4 + k]; }
       single.psiPick = arg[3]; single.psiPlace = arg[7]; single.gClose = arg[8];
       runProgram(1); break;
     case 'P': runProgram(0); break;
-    case 'F': if (nArg >= 1 && arg[0] > 0.1f) timeScale = arg[0]; P("OK F = "); PF(timeScale, 2); PL(""); break;
+    case 'F':
+      if(nArg && (arg[0]<1 || arg[0]>10)){printErr(22);break;}
+      if(nArg) { timeScale = arg[0]; }
+      P("OK F = "); PF(timeScale, 2); PL(""); break;
     case 'U': {
       if (nArg < 2 || arg[0] < 1 || arg[0] > 5) { printErr(22); break; }
       int k = (int)arg[0] - 1; int us = (int)arg[1];
@@ -591,6 +736,7 @@ static void handle(char *line)
       break; }
     case 'C':
       if (nArg < 4 || arg[0] < 1 || arg[0] > 5) { printErr(22); break; }
+      if (arg[1]<SERVO_US_MIN || arg[1]>SERVO_US_MAX || arg[2]<=0 || arg[2]>100) { printErr(22); break; }
       { int k = (int)arg[0] - 1; st.center[k] = arg[1]; st.usPerDeg[k] = arg[2]; st.dir[k] = arg[3] < 0 ? -1 : 1; }
       PL("OK (gui W de luu)"); break;
     case 'K':
@@ -609,8 +755,8 @@ static void handle(char *line)
       saveStore(); attachAll(); writeServos();
       PL("OK 5 servo dang giu 1500 us = tu the HOME cua bang DH (q = 0, g = 0).");
       PL("Noi long vit tay don tung khop, dat robot dung tu the home roi siet lai:");
-      PL("  de: tay gap chia thang ra truoc | canh tay tren: nang 49.77 do so voi mat ngang");
-      PL("  cang tay: chui xuong 45.51 do | co tay: ngang, khong xoay | kep: mo het");
+      PL("  de: q1=0 | canh tay tren: 114.107 do tu +X (khuyu phia sau)");
+      PL("  cang tay: +2.524 do | roll DH: 92.026 do | khe kep: 20.4 mm");
       PL("Lech vai do do rang truc servo (25 rang = 14.4 do/rang): khong can lap lai, dung E k d.");
       break;
     case 'I':
@@ -630,7 +776,9 @@ static void handle(char *line)
       if (nArg < 2 || arg[0] < 1 || arg[0] > 5 || fabsf(arg[1]) > 30.0f) { printErr(22); break; }
       if (seg.type != SEG_NONE) { printErr(21); break; }
       { int k = (int)arg[0] - 1;
-        st.center[k] += (float)st.dir[k] * st.usPerDeg[k] * arg[1];
+        float center=st.center[k]+st.dir[k]*st.usPerDeg[k]*arg[1];
+        if (center<SERVO_US_MIN || center>SERVO_US_MAX) { printErr(9); break; }
+        st.center[k]=center;
         saveStore(); writeServos();
         P("OK home khop "); PI(k + 1); P(" dich "); PF(arg[1], 1); P(" do, center = "); PF(st.center[k], 1); PL(" us (da luu)"); }
       break;
@@ -653,7 +801,7 @@ void Robot_Init(void)
   hw_init();
   if (!hw_store_load(&st, sizeof st) || st.magic != MAGIC) setDefaults();
   P(ROBOT_FW_NAME); PL("");
-  PL("ROBOT ARM 4 DOF READY");
+  PL("ROBOT ARM 4 DOF READY"); /* retain host handshake */
   printHelp();
 #if ROBOT_AUTO_ATTACH
   attachAll();
@@ -668,15 +816,16 @@ void Robot_Loop(void)
 {
   int ch;
   while ((ch = hw_getc()) >= 0) {
-    if (ch == '\n' || ch == '\r') { if (lineLen) { lineBuf[lineLen] = 0; handle(lineBuf); lineLen = 0; } }
+    if (ch == '\n' || ch == '\r') { if (overflow) {overflow=0;lineLen=0;printErr(22);} else if (lineLen) { lineBuf[lineLen] = 0; handle(lineBuf); lineLen = 0; } }
     else if (lineLen < sizeof(lineBuf) - 1u) lineBuf[lineLen++] = (char)ch;
+    else overflow=1;
   }
 #if ROBOT_USE_KEY
   uint8_t key = hw_key();
   if (key && !keyPrev && hw_millis() - lastKey > 300u) {   /* nut KEY vua nhan: chay chuong trinh P / dung */
     lastKey = hw_millis();
     if (seg.type != SEG_NONE) stopAll("nut KEY");
-    else { if (!attached) attachAll(); runProgram(0); }
+    else { if (attached) runProgram(0); }
   }
   keyPrev = key;
 #endif

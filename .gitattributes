@@ -1,0 +1,11 @@
+*.bin binary
+*.slx binary
+*.SLDPRT binary
+*.SLDASM binary
+*.STEP -text
+*.PcbDoc binary
+*.SchDoc binary
+*.PcbLib binary
+*.SchLib binary
+*.pdf binary
+*.zip binary

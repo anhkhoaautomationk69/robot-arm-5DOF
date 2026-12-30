@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.pyc
+Debug/
+Release/
+.settings/
+.metadata/
+*.launch
+~$*
+slprj/
+*.slxc
+*.asv
+*.npz
+boards/
+plane.png
+marks.csv
+*.log.tmp
