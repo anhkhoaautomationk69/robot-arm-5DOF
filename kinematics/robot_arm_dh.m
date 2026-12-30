@@ -2,8 +2,6 @@ function [T,Ti,P,Tw]=robot_arm_dh(q,g)
 % Standard DH in mm and degrees. Ti{4} precedes the tiny tool correction.
 if nargin<2, g=0; end
 if nargin<1, q=zeros(1,4); end
-folder=fullfile(fileparts(mfilename('fullpath')),'..','Simscape');
-if isempty(which('DH_Robot5')), addpath(folder); end
 [T,P]=DH_Robot5([q(:)' g]);
 Ti=cell(1,4); A=eye(4);
 for i=1:4
