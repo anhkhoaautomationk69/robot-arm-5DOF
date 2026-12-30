@@ -1,4 +1,76 @@
 function export_robot5_matrices
+% The text console uses one line per label. The viewer stacks the indices.
+raw = evalc('printMatrices');
+plain = raw;
+html = '';
+blocks = regexp(raw,'\n\s*\n','split');
+for k=1:numel(blocks)
+    block = strtrim(blocks{k});
+    if isempty(block), continue, end
+    lines = splitlines(string(block));
+    label = char(lines(1));
+    parts = regexp(label,'^([A-Z])\^([^_]+)_(\w+) =$','tokens','once');
+    if ~isempty(parts)
+        top = parts{2}; bottom = parts{3};
+        if strcmp(top,'i-1')
+            up = char([8305 8315 185]);
+            down = char(7522);
+        else
+            digits = [8304 185 178 179];
+            up = char(digits(str2double(top)+1));
+            if strcmp(bottom,'TCP')
+                down = '_TCP';
+            else
+                down = char(8320+str2double(bottom));
+            end
+        end
+        plain = strrep(plain,label,[parts{1} up down ' =']);
+        title = sprintf('<i>%s</i><span class="idx"><span>%s</span><span>%s</span></span> =',parts{:});
+    elseif strcmp(label,'Euler ZYX (deg) =')
+        title = label;
+    else
+        html = [html '<div class="note">' block '</div>']; %#ok<AGROW>
+        continue
+    end
+    body = char(join(lines(2:end),newline));
+    html = [html '<section><div class="title">' title '</div><pre>' body '</pre></section>']; %#ok<AGROW>
+end
+fprintf('%s',plain)
+folder = fileparts(mfilename('fullpath'));
+css = ['body{font:16px Arial;color:#102f42;background:#f3f7fa;margin:20px auto;max-width:980px;padding:0 14px}' ...
+    'section,.note{background:white;margin:12px 0;padding:16px 22px;border-radius:8px;break-inside:avoid}' ...
+    '.note{white-space:pre-wrap;line-height:1.55;background:#e1f1f2}' ...
+    '.title{font:26px Georgia,serif;color:#005960;display:flex;align-items:center}' ...
+    '.idx{display:inline-grid;font:15px/14px Georgia,serif;margin:0 9px 0 2px;white-space:nowrap}' ...
+    'pre{font:16px/1.45 Consolas,monospace;margin:10px 0 0;overflow-x:auto}' ...
+    '@media print{body{padding:0;margin:0}pre{font-size:11px}.note{font-size:12px}}'];
+page = ['<!doctype html><html lang="vi"><meta charset="utf-8"><title>Robot 5 | DH</title>' ...
+    '<style>' css '</style><body>' html '</body></html>'];
+writeUTF8(fullfile(folder,'Home.txt'),plain)
+writeUTF8(fullfile(folder,'Home.html'),page)
+if usejava('desktop')
+    f = findall(groot,'Type','figure','Tag','Robot5DHViewer');
+    if isempty(f)
+        f = uifigure('Name','Robot 5 | DH','Tag','Robot5DHViewer','Position',[80 80 980 660]);
+        grid = uigridlayout(f,[1 1],'Padding',[0 0 0 0]);
+        f.UserData = uihtml(grid,'HTMLSource',page);
+    else
+        f = f(1);
+        viewer = f.UserData;
+        viewer.HTMLSource = page;
+        figure(f)
+    end
+end
+end
+
+function writeUTF8(file,content)
+fid = fopen(file,'w','n','UTF-8');
+assert(fid>=0,'Cannot write %s',file)
+cleanup = onCleanup(@() fclose(fid));
+fprintf(fid,'%s',content);
+end
+
+function printMatrices
 % Standard DH, mm and degrees. Jacobian inputs are in rad/s.
 [T,Ti,DH] = robot_arm_dh(zeros(1,4),0);
 J = robot_arm_jacobian(zeros(1,4),0);
@@ -76,7 +148,7 @@ showFormula("J^0_TCP",Jac)
 disp('rij = phan tu hang i, cot j cua ma tran quay tu he 4 ve he 0, thu tu yaw, pitch, roll. Dieu kien: hypot(r11,r21) > 0.')
 showFormula("Euler ZYX (deg)",["atan2d(r21,r11)" "atan2d(-r31,hypot(r11,r21))" "atan2d(r32,r33)"])
 
-fprintf('\nHOME    q1 = q2 = q3 = q4 = g = 0 deg\n')
+fprintf('\n\nHOME    q1 = q2 = q3 = q4 = g = 0 deg\n')
 B = eye(4);
 for i=1:4
     showMatrix(names(i),B\Ti{i})
@@ -110,12 +182,5 @@ fprintf([repmat('%15.8f',1,size(M,2)) '\n'],M.')
 end
 
 function showName(name)
-% Stack both indices to the right, even in a plain-text Command Window.
-parts = regexp(char(name),'^([A-Z])\^([^_]+)_(.+)$','tokens','once');
-if isempty(parts)
-    fprintf('\n%s =\n',name)
-else
-    pad = blanks(max(length(parts{2}),length(parts{3})));
-    fprintf('\n %s\n%s%s =\n %s\n',parts{2},parts{1},pad,parts{3})
-end
+fprintf('\n%s =\n',name)
 end

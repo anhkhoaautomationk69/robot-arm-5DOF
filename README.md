@@ -47,7 +47,7 @@ J biến đổi vận tốc khớp rad/s sang tốc độ dài mm/s và tốc đ
 
 ## Ma trận MATLAB tại Home
 
-Hàm `export_robot5_matrices` in từng phần tử của ma trận tổng quát rồi in giá trị tại Home trong Command Window. [Xem ma trận DH chuẩn và toàn bộ công thức](kinematics/Matrices.md). Hai chỉ số của $T^{0}_{4}$ cùng nằm bên phải, hệ 0 ở trên và hệ 4 ở dưới. [Xem bản in MATLAB](kinematics/Home.txt). $T^{0}_{\mathrm{TCP}}$ và $J^{0}_{\mathrm{TCP}}$ đã tính độ lệch tâm kẹp. T4_TCP và Jt chỉ có trong bộ ảnh tham khảo. Chạy riêng `test_robot5` nếu cần kiểm thử nhiều tư thế.
+Hàm `export_robot5_matrices` in từng phần tử của ma trận tổng quát rồi in giá trị tại Home trong Command Window. [Xem ma trận DH chuẩn và toàn bộ công thức](kinematics/Matrices.md). Cửa sổ Robot 5 trong MATLAB xếp hai chỉ số nhỏ sát bên phải ký hiệu, ví dụ $T^{0}_{4}$. Command Window dùng nhãn một dòng. Có thể tải [Home.html](kinematics/Home.html) và mở bằng trình duyệt để xem ngoại tuyến. [Xem bản in MATLAB](kinematics/Home.txt). $T^{0}_{\mathrm{TCP}}$ và $J^{0}_{\mathrm{TCP}}$ đã tính độ lệch tâm kẹp. T4_TCP và Jt chỉ có trong bộ ảnh tham khảo. Chạy riêng `test_robot5` nếu cần kiểm thử nhiều tư thế.
 
 Với q = [0, 0, 0, 0]° và g = 0°, tâm kẹp trong hệ đế là **[133.117189, 14.999981, 228.719683] mm**. Servo kẹp thay đổi khe hở, không tạo thêm cột trong Jacobian của tâm kẹp.
 
