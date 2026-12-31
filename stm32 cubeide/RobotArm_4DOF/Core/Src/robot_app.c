@@ -31,6 +31,7 @@
 #include "robot_hw.h"
 #include "robot_config.h"
 #include <string.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <ctype.h>
 #include <math.h>
@@ -68,6 +69,7 @@ typedef struct { float pick[3]; float psiPick; float place[3]; float psiPlace; f
 #define MAXT 6
 typedef struct {
   uint16_t magic;
+  uint16_t homeTag; /* previous alignment padding, zero in legacy defaults */
   float  center[5];     /* xung (us) khi khop o home (q = 0) */
   float  usPerDeg[5];   /* us / do */
   int8_t dir[5];        /* +1 / -1 */
@@ -80,7 +82,20 @@ typedef struct {
   float  bin[4][6];     /* o dat moi mau: x y z gKep dx dy */
 } Store;
 #define MAGIC 0xB51Au /* Do not load calibration or tasks of the previous arm. */
+_Static_assert(offsetof(Store, center)==4 && sizeof(Store)==468, "Check Flash layout");
+#define HOME_TAG 0xC5A1u
 static Store st;
+static uint8_t homePending;
+static uint32_t homeStart;
+static int validHome(const Store *v)
+{
+  if (v->magic!=MAGIC || v->homeTag!=HOME_TAG) return 0;
+  for (int k=0;k<5;k++)
+    if (!isfinite(v->center[k]) || v->center[k]<SERVO_US_MIN || v->center[k]>SERVO_US_MAX ||
+        !isfinite(v->usPerDeg[k]) || v->usPerDeg[k]<=0 || v->usPerDeg[k]>100 ||
+        (v->dir[k]!=1 && v->dir[k]!=-1)) return 0;
+  return 1;
+}
 
 /* HIEU CHUAN MAC DINH SUY RA TU BANG DH + MO HINH SOLIDWORKS (giong ban Arduino):
  *  center = 1500 us (lap tay don o tu the home DH bang lenh Z), usPerDeg = 2000/180,
@@ -122,6 +137,7 @@ static void printErr(uint8_t code)
     case 10: PL("TCP qua gan truc de"); break;
     case 11: PL("ngoai tam voi"); break;
     case 12: PL("COLLISION"); break;
+    case 13: PL("NEAR SINGULARITY"); break;
     case 20: PL("servo chua bat (gui A)"); break;
     case 21: PL("dang chuyen dong (gui S de dung)"); break;
     case 22: PL("lenh sai / thieu tham so"); break;
@@ -163,7 +179,7 @@ static void attachAll(void)                           /* bat lech tung servo -> 
 static void detachAll(void) { for (int k = 0; k < 5; k++) setUs(k, 0); attached = 0; }
 
 /* ============================== QUY DAO QUINTIC ============================== */
-enum { SEG_NONE, SEG_JOINT, SEG_LINE };
+enum { SEG_NONE, SEG_JOINT, SEG_LINE, SEG_BLEND };
 typedef struct { uint8_t type; float T; float qA[5], qB[5]; float pA[3], pB[3]; float psiA, psiB, gA, gB; } Seg;
 static Seg seg;
 static uint32_t segT0 = 0, lastTick = 0, lastKey = 0;
@@ -209,7 +225,7 @@ static uint8_t makeStep(const Task *tk, uint8_t step, const float qS[5], Seg *s)
     case 3: lineSeg(s, tk->pick, up, tk->psiPick, tk->psiPick, tk->gClose, tk->gClose, T_LINE); return 0;   /* nhac */
     case 4:                                           /* chuyen sang tren diem dat */
       if ((e = rk_ik(lp, tk->psiPlace, tk->gClose, q))) return e;
-      s->type = SEG_JOINT; s->T = T_TRANSFER;
+      s->type = SEG_BLEND; s->T = T_TRANSFER;
       for (int k = 0; k < 4; k++) s->qB[k] = q[k];
       s->qB[4] = tk->gClose; return 0;
     case 5: lineSeg(s, lp, tk->place, tk->psiPlace, tk->psiPlace, tk->gClose, tk->gClose, T_LINE); return 0; /* ha */
@@ -271,11 +287,49 @@ static int collision(const float q[5])
   return 0;
 }
 
-static uint8_t evalSeg(const Seg *s, float tau, float q[5])
+/* Translational J1..J3 in a rotating radial frame:
+ * [-y -h -z; r 0 0; 0 x w]. 1/(||J||F ||inv(J)||F) <= sigmaMin/sigmaMax.
+ * Non-finite, rank deficient and poorly conditioned poses are rejected.
+ */
+static float pathScale(const float q[5])
+{
+  float a=(E2H+q[1])*D2R, b=(E3H+q[1]+q[2])*D2R, t=(ROLL_HOME+q[3])*D2R;
+  float off=LA3+TCP_X*cosf(t)-TCP_Y*sinf(t);
+  float y=LD3+TCP_X*sinf(t)+TCP_Y*cosf(t);
+  float z=LD4*sinf(b)-off*cosf(b), w=LD4*cosf(b)+off*sinf(b);
+  float h=LA2*sinf(a)+z, x=LA2*cosf(a)+w, r=LA1+x;
+  float det2=z*x-h*w;
+  float ss=h*h+x*x+z*z+w*w, rr=r*r+y*y;
+  float den=sqrtf((ss+rr)*(det2*det2+rr*(x*x+w*w)+r*r*(h*h+z*z)));
+  if (!(den>0.0f)) return 0;
+  float eta=fabsf(r*det2)/den;
+  if (!isfinite(eta) || eta<MOTION_STOP_RCOND) return 0;
+  float near=0.35f+0.65f*(eta-MOTION_STOP_RCOND)/(MOTION_SLOW_RCOND-MOTION_STOP_RCOND);
+  float reach=fminf(1.f,fmaxf(0.f,(sqrtf(rr)-150.f)/130.f));
+  return fminf(near,1.f-0.25f*reach);
+}
+
+/* Two linear joint legs meeting above the joint midpoint. Integrate a
+ * quintic slope transition over progress [1/4,3/4] for C3 corner blending.
+ * Only the elevated transfer is rounded. Pick and release remain exact. */
+static float roundCorner(float u)
+{
+  float s=fminf(u,1.f-u), x=fmaxf(0.f,2.f*s-0.5f);
+  return 2.f*s-2.f*x*x*x*x*(2.5f-3.f*x+x*x);
+}
+
+static uint8_t evalChecked(const Seg *s, float tau, float q[5], float *scale)
 {
   float u = quintic(tau);
-  if (s->type == SEG_JOINT) {
+  if (s->type == SEG_JOINT || s->type == SEG_BLEND) {
     for (int k = 0; k < 5; k++) q[k] = s->qA[k] + (s->qB[k] - s->qA[k]) * u;
+    if (s->type==SEG_BLEND) {
+      float lift=fminf(MOTION_VIA_DEG,60.f-fmaxf(s->qA[2],s->qB[2]));
+      float span=0.f;
+      for(int k=0;k<4;k++) span=fmaxf(span,fabsf(s->qB[k]-s->qA[k]));
+      lift=fminf(lift,0.5f*span);
+      q[2]+=fmaxf(0.f,lift)*roundCorner(u);
+    }
   } else {
     float p[3];
     for (int k = 0; k < 3; k++) p[k] = s->pA[k] + (s->pB[k] - s->pA[k]) * u;
@@ -287,11 +341,18 @@ static uint8_t evalSeg(const Seg *s, float tau, float q[5])
   uint8_t status = rk_qok(q);
   if (status) return status;
   if (collision(q)) return 12;
+  float speed=pathScale(q);
+  if (!(speed>0)) return 13;
+  if (scale) *scale=fminf(*scale,speed);
   for (int k=0; k<5; ++k) {
     float us=st.center[k]+st.dir[k]*st.usPerDeg[k]*q[k];
     if (!isfinite(us) || us<SERVO_US_MIN-0.01f || us>SERVO_US_MAX+0.01f) return RK_E_PWM;
   }
   return RK_OK;
+}
+static uint8_t evalSeg(const Seg *s,float tau,float q[5])
+{
+  return evalChecked(s,tau,q,NULL);
 }
 /* Quintic extrema and finite differences of the actual IK path in normalized time. */
 static float planTime;
@@ -299,22 +360,28 @@ static float durations[MAXT*8+1];
 static uint8_t checkSeg(Seg *s)
 {
   const float vmax[5]={65,45,50,75,65}, amax[5]={130,90,100,150,130};
+  const float jmax[5]=MOTION_JERK_LIMITS;
+  float ddq[5]={0}, jerkTime3=0.f, scale=1.f;
   enum { N=48 };
   float q[5],prev[5]={0},dq[5]={0},first[5]={0};
   if(!isfinite(s->T) || s->T<=0 || s->T>600) return RK_E_INVALID;
   float t=0.36f;
   for(int i=0;i<=N;i++){
-    uint8_t e=evalSeg(s,(float)i/N,q);
+    uint8_t e=evalChecked(s,(float)i/N,q,&scale);
     if(e) return e;
     for(int k=0;k<5;k++){
       if(!i) first[k]=q[k];
       float v=(q[k]-prev[k])*N;
-      if(i && s->type==SEG_LINE){
+      if(i && s->type!=SEG_JOINT){
+        float a=(v-dq[k])*N;
+        if(i>2) jerkTime3=fmaxf(jerkTime3,1.25f*fabsf(a-ddq[k])*N/jmax[k]);
+        ddq[k]=a;
         t=fmaxf(t,1.10f*fabsf(v)/vmax[k]);
         if(i>1) t=fmaxf(t,sqrtf(1.15f*fabsf(v-dq[k])*N/amax[k]));
       }
       if(i==N){
         float delta=fabsf(q[k]-first[k]);
+        jerkTime3=fmaxf(jerkTime3,60.f*delta/jmax[k]);
         t=fmaxf(t,1.875f*delta/vmax[k]);
         t=fmaxf(t,sqrtf(5.773503f*delta/amax[k]));
       }
@@ -322,7 +389,9 @@ static uint8_t checkSeg(Seg *s)
     }
   }
   float step=ROBOT_TICK_MS/1000.0f;
-  s->T=ceilf(fmaxf(t,s->T)*timeScale/step)*step;
+  t=fmaxf(t,cbrtf(jerkTime3));
+  s->T=ceilf(fmaxf(t,s->T)*timeScale/(step*scale))*step;
+  if (!isfinite(s->T) || s->T>600.f) return RK_E_INVALID;
   return RK_OK;
 }
 static const Task *curTask(void) { return progMode ? &single : &st.task[progTask]; }
@@ -331,20 +400,20 @@ static uint8_t nTaskRun(void)    { return progMode ? 1 : st.nTasks; }
 static uint8_t checkProgram(uint8_t *badTask, uint8_t *badStep)   /* kiem tra TOAN BO truoc khi chay */
 {
   float qS[5]; memcpy(qS, qCur, sizeof qS);
-  Seg s; planTime=0;
+  Seg s; float total=0; planTime=0;
   for (uint8_t t = 0; t < nTaskRun(); t++) {
     const Task *tk = progMode ? &single : &st.task[t];
     for (uint8_t i = 0; i < 8; i++) {
       *badTask = (uint8_t)(t + 1); *badStep = (uint8_t)(i + 1);
       uint8_t e = makeStep(tk, i, qS, &s); if (e) return e;
       e = checkSeg(&s); if (e) return e;
-      durations[8*t+i]=s.T; planTime+=s.T;
+      durations[8*t+i]=s.T; total+=s.T;
       evalSeg(&s, 1.0f, qS);
     }
   }
   homeSeg(&s, qS, T_MOVE); *badStep = 9;
   uint8_t err=checkSeg(&s);
-  if(!err){durations[8*nTaskRun()]=s.T; planTime+=s.T;}
+  if(!err){durations[8*nTaskRun()]=s.T; planTime=total+s.T;}
   return err;
 }
 
@@ -583,7 +652,7 @@ static void printMap(void)
 static void printHelp(void)
 {
   PL("Lenh: M MAP RDY EST BOX CLR A D H J X L G O P S ? F | hieu chuan DH: Z I Y E | thu cong: U C K W R | T N Q | camera: V B CP CH CV PX ZP ZB");
-  PL("Lan dau: Z (lap tay don o home) -> I (kiem tra chieu) -> H. Do lai toa do truoc khi chay P");
+  PL("CAD status | CAD SAVE [-1/+1] after physical alignment | CAD OFF | S cancels startup");
   PL("Vi du: A | H | J 20 10 -10 -30 0 | X 160 -90 135 0 0 | O 160 -90 85 0 145 105 90 0 40 | P");
 }
 
@@ -643,6 +712,54 @@ static void handleCam(const char *w, char *rest)      /* V, B, CP, CH, CV, PX, Z
   } else printErr(22);
 }
 
+/* Save actual commanded PWM, never infer horn angles from DH offsets.
+ * CAD SAVE -1 explicitly selects decreasing PWM for closing on this build.
+ * The operator must first align all axes, including the 20.4 mm jaw gap.
+ */
+static uint8_t commitHome(const Store *candidate)
+{
+  static Store verify;
+  if (!hw_store_save(candidate,sizeof *candidate) ||
+      !hw_store_load(&verify,sizeof verify) ||
+      memcmp(candidate,&verify,sizeof verify)!=0) return 0;
+  st=verify;
+  return 1;
+}
+
+static void cadCommand(char *rest)
+{
+  static Store next;
+  while (*rest==' ') ++rest;
+  for (char *s=rest; *s; ++s) *s=(char)toupper((unsigned char)*s);
+  if (!*rest) {
+    P("CAD AUTO "); P(validHome(&st)?"ON":"OFF");
+    P(homePending?" WAIT":" IDLE"); P(" | PWM");
+    for (int k=0;k<5;k++) {PC(' ');PI(usOut[k]);}
+    PL("");return;
+  }
+  if (!strcmp(rest,"OFF")) {
+    homePending=0;
+    if (hw_store_load(&next,sizeof next) && next.magic==MAGIC && next.homeTag==HOME_TAG) {
+      next.homeTag=0;
+      if (!commitHome(&next)) {printErr(26);return;}
+    }
+    st.homeTag=0;
+    PL("OK CAD AUTO OFF (PWM unchanged)");return;
+  }
+  if (strcmp(rest,"SAVE") && strcmp(rest,"SAVE -1") && strcmp(rest,"SAVE +1")) {
+    printErr(22);return;
+  }
+  if (homePending || !attached || progRun || testRun) {PL("ERR CAD needs A and idle");return;}
+  next=st;
+  for (int k=0;k<5;k++) next.center[k]=(float)usOut[k];
+  if (rest[4]) next.dir[4]=rest[5]=='-'?-1:1;
+  next.homeTag=HOME_TAG;
+  if (!validHome(&next)) {PL("ERR CAD invalid calibration");return;}
+  if (!commitHome(&next)) {printErr(26);return;}
+  memset(qCur,0,sizeof qCur);
+  PL("OK CAD HOME SAVED | AUTO ON | q=0 | PWM unchanged");
+}
+
 static void handle(char *line)
 {
   while (*line == ' ') line++;
@@ -653,6 +770,11 @@ static void handle(char *line)
   char *rest = line + n;
   if (seg.type!=SEG_NONE && strcmp(word,"S") && strcmp(word,"D") &&
       strcmp(word,"MAP") && strcmp(word,"M") && strcmp(word,"K")) {printErr(21);return;}
+  if (!strcmp(word,"CAD")) {cadCommand(rest);return;}
+  if (homePending && strcmp(word,"M") && strcmp(word,"MAP") && strcmp(word,"K")) {
+    homePending=0;
+    if (strcmp(word,"D") && strcmp(word,"S")) {PL("STOP CAD AUTO cancelled; resend command");return;}
+  }
   if (!strcmp(word,"RDY") && !*rest) {
     if (!attached) {printErr(20);return;}
     for(int j=0;j<5;j++){
@@ -737,6 +859,7 @@ static void handle(char *line)
     case 'C':
       if (nArg < 4 || arg[0] < 1 || arg[0] > 5) { printErr(22); break; }
       if (arg[1]<SERVO_US_MIN || arg[1]>SERVO_US_MAX || arg[2]<=0 || arg[2]>100) { printErr(22); break; }
+      st.homeTag=0;
       { int k = (int)arg[0] - 1; st.center[k] = arg[1]; st.usPerDeg[k] = arg[2]; st.dir[k] = arg[3] < 0 ? -1 : 1; }
       PL("OK (gui W de luu)"); break;
     case 'K':
@@ -750,6 +873,7 @@ static void handle(char *line)
       break;
     case 'R': setDefaults(); PL("OK mac dinh theo DH/CAD (gui W de luu)"); break;
     case 'Z':                                         /* lap tay don: moi servo o giua hanh trinh = home DH */
+      st.homeTag=0;
       stopAll("lap tay don");
       for (int k = 0; k < 5; k++) { st.center[k] = 1500.0f; qCur[k] = 0.0f; }
       saveStore(); attachAll(); writeServos();
@@ -769,7 +893,7 @@ static void handle(char *line)
     case 'Y':
       if (nArg < 1 || arg[0] < 1 || arg[0] > 5) { printErr(22); break; }
       if (seg.type != SEG_NONE) { printErr(21); break; }
-      { int k = (int)arg[0] - 1; st.dir[k] = (int8_t)-st.dir[k]; saveStore(); writeServos();
+      { int k = (int)arg[0] - 1; st.dir[k] = (int8_t)-st.dir[k]; st.homeTag=0; saveStore(); writeServos();
         P("OK dao chieu khop "); PI(k + 1); P(", dir = "); PI(st.dir[k]); PL(" (da luu). Gui I de kiem tra lai."); }
       break;
     case 'E':
@@ -778,7 +902,7 @@ static void handle(char *line)
       { int k = (int)arg[0] - 1;
         float center=st.center[k]+st.dir[k]*st.usPerDeg[k]*arg[1];
         if (center<SERVO_US_MIN || center>SERVO_US_MAX) { printErr(9); break; }
-        st.center[k]=center;
+        st.homeTag=0; st.center[k]=center;
         saveStore(); writeServos();
         P("OK home khop "); PI(k + 1); P(" dich "); PF(arg[1], 1); P(" do, center = "); PF(st.center[k], 1); PL(" us (da luu)"); }
       break;
@@ -803,12 +927,10 @@ void Robot_Init(void)
   P(ROBOT_FW_NAME); PL("");
   PL("ROBOT ARM 4 DOF READY"); /* retain host handshake */
   printHelp();
-#if ROBOT_AUTO_ATTACH
-  attachAll();
-  PL("servo BAT (AUTO_ATTACH)");
-#else
-  PL("Servo dang TAT. Dat tay gan tu the home roi gui A (hoac Z khi lap tay don).");
-#endif
+  homePending=validHome(&st);
+  homeStart=hw_millis();
+  if (homePending) PL("CAD AUTO pending: KEY or S cancels");
+  else PL("CAD not confirmed. PWM OFF. Align manually before CAD SAVE.");
   lastTick = hw_millis();
 }
 
@@ -822,6 +944,9 @@ void Robot_Loop(void)
   }
 #if ROBOT_USE_KEY
   uint8_t key = hw_key();
+  if (homePending && key) {
+    homePending=0;keyPrev=1;PL("STOP CAD AUTO cancelled by KEY");
+  }
   if (key && !keyPrev && hw_millis() - lastKey > 300u) {   /* nut KEY vua nhan: chay chuong trinh P / dung */
     lastKey = hw_millis();
     if (seg.type != SEG_NONE) stopAll("nut KEY");
@@ -830,6 +955,14 @@ void Robot_Loop(void)
   keyPrev = key;
 #endif
   uint32_t now = hw_millis();
+  if (homePending && (uint32_t)(now-homeStart)>=ROBOT_HOME_DELAY_MS) {
+    homePending=0;
+    /* Open loop: the first PWM command goes straight to the saved Home. */
+    memset(qCur,0,sizeof qCur);
+    attachAll();
+    PL("CAD HOME commanded | no encoder feedback");
+    now=hw_millis();
+  }
   if (now - lastTick >= ROBOT_TICK_MS) {
     lastTick = now;
     tick();

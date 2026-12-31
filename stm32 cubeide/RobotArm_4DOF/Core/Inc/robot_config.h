@@ -28,7 +28,7 @@
 #define ROBOT_TICK_MS        20u      /* 50 Hz = tan so xung servo */
 
 /* ---- an toan khi bat nguon ---- */
-#define ROBOT_AUTO_ATTACH    0        /* 0 = servo TAT khi bat nguon (gui A / Z de bat). 1 = ve home ngay */
+#define ROBOT_HOME_DELAY_MS 3000u /* Auto only after confirmed CAD SAVE */
 #define ROBOT_ATTACH_STAGGER_MS 150u  /* bat lech tung servo -> 5 servo khong keo dong cung luc (> 10 A) */
 
 /* ---- ngoai vi tren BlackPill ---- */
@@ -46,6 +46,11 @@
 #define T_MOVE      0.50f              /* s */
 #define T_LINE      0.45f
 #define T_GRIP      0.40f
+/* Provisional motion policy. Degrees/s^3; validate on the physical arm. */
+#define MOTION_JERK_LIMITS {1000.f,700.f,800.f,1200.f,1000.f}
+#define MOTION_STOP_RCOND 0.010f
+#define MOTION_SLOW_RCOND 0.060f
+#define MOTION_VIA_DEG 6.0f
 #define T_TRANSFER  0.55f
 
 #endif

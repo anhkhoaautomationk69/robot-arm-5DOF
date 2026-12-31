@@ -68,6 +68,8 @@ Trên **PCB**, đầu J1 cấp nguồn và đầu J2 mang năm nhóm chân servo
 
 ## MATLAB
 
+Xem [hướng dẫn chạy ArmJaw và đánh giá quỹ đạo](kinematics/MOTION.md). Một cửa sổ hiển thị FK, IK, Jacobian và nội suy. Các phép kiểm tra khác ghi kết quả vào tệp.
+
 Mở thư mục gốc của dự án và chạy trong Command Window.
 
 ~~~matlab
@@ -99,6 +101,8 @@ python -m venv .venv
 Bộ điều khiển thử các phương án hợp lệ và chọn chu trình có thời gian dự kiến ngắn nhất ở từng lượt. Sau DONE, camera so sánh vùng nguồn và đích. Chỉ thử lại khi cảnh nguồn giữ nguyên, đích trống và chưa vượt số lần thử. Kết quả không chắc chắn sẽ dừng chu trình.
 
 ## STM32CubeIDE
+
+Đọc [quy trình Home CAD](stm32%20cubeide/RobotArm_4DOF/CAD_HOME.md) trước khi cấp nguồn servo. Bản này có thể phát xung Home sau khi khởi động nếu đã lưu hiệu chuẩn hợp lệ và bật Home tự động. Thời gian từng đoạn được điều chỉnh theo giới hạn jerk, độ vươn và Jacobian. Lỗi 13 báo tư thế quá gần kỳ dị.
 
 Import [RobotArm_4DOF](stm32%20cubeide/RobotArm_4DOF/) bằng **Existing Projects into Workspace** trong STM32CubeIDE 1.18.0. Chọn cấu hình Debug và Build Project. Tên dự án 4DOF tương ứng với bốn khớp quay.
 
