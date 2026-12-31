@@ -123,3 +123,14 @@ Trong thư mục Vision, chạy các lệnh sau với môi trường đã cài t
 ~~~
 
 [Mã mô phỏng firmware trên PC](Tests/test.c) kiểm tra FK/IK, giới hạn, chuyển động và giao thức. Các phép thử ảnh tổng hợp không kiểm chứng khả năng gắp thực tế. Trước khi cho robot chuyển động, kiểm tra chiều servo, giới hạn cơ khí, khoảng hở của bộ kẹp, nguồn cấp, vùng quét và phương án dừng phần cứng.
+
+## References
+
+1. K. M. Lynch and F. C. Park, [*Modern Robotics: Mechanics, Planning, and Control*](https://doi.org/10.1017/9781316661239). Cambridge University Press, 2017.
+2. R. Hartley and A. Zisserman, [*Multiple View Geometry in Computer Vision*](https://doi.org/10.1017/CBO9780511811685), 2nd ed. Cambridge University Press, 2004.
+3. J. Denavit and R. S. Hartenberg, “[A Kinematic Notation for Lower-Pair Mechanisms Based on Matrices](https://doi.org/10.1115/1.4011045),” *Journal of Applied Mechanics*, vol. 22, no. 2, pp. 215–221, 1955.
+4. Z. Zhang, “[A Flexible New Technique for Camera Calibration](https://doi.org/10.1109/34.888718),” *IEEE Transactions on Pattern Analysis and Machine Intelligence*, vol. 22, no. 11, pp. 1330–1334, 2000.
+5. M. A. Fischler and R. C. Bolles, “[Random Sample Consensus: A Paradigm for Model Fitting with Applications to Image Analysis and Automated Cartography](https://doi.org/10.1145/358669.358692),” *Communications of the ACM*, vol. 24, no. 6, pp. 381–395, 1981.
+6. OpenCV, [*Camera Calibration and 3D Reconstruction*](https://docs.opencv.org/4.13.0/d9/d0c/group__calib3d.html), OpenCV 4.13.0 documentation.
+7. MathWorks, [*eul2rotm — Convert Euler angles to rotation matrix*](https://uk.mathworks.com/help/robotics/ref/eul2rotm.html), MATLAB Robotics System Toolbox.
+8. STMicroelectronics, [*STM32F411xC/E advanced Arm-based 32-bit MCUs*](https://www.st.com/resource/en/reference_manual/dm00119316-stm32f411xce-advanced-armbased-32bit-mcus-stmicroelectronics.pdf), reference manual RM0383.
