@@ -17,7 +17,7 @@ Gốc hệ 0 nằm trên mặt bàn tại trục đế. X hướng về phía tr
 
 Bốn khâu quay dùng DH chuẩn theo thứ tự **Rz(θᵢ) → Tz(dᵢ) → Tx(aᵢ) → Rx(αᵢ)**. Góc tính bằng độ, chiều dài tính bằng mm.
 
-![Bảng DH J1 đến J4 và đầu công tác J5 (TCP)](DH_table/Robot5_DH.png)
+![Bảng DH J1 đến J4 và đầu công tác J5 (TCP)](DH_table/Screenshot%202026-12-31%20132513.png)
 
 | Joint | Chức năng | θᵢ (°) | dᵢ (mm) | aᵢ (mm) | αᵢ (°) |
 |---|---|---:|---:|---:|---:|
@@ -37,7 +37,7 @@ $$
 {}^{0}T_{\mathrm{TCP}} = {}^{0}T_{4}\,T_x(-0.0000495)\,T_y(0.00000549)
 $$
 
-Khe kẹp lý tưởng bằng `20.4 − 12πg/180` mm, với g tính bằng độ. Khe mở tại Home bằng 20,4 mm. Ở 16° khe còn khoảng 17,05 mm. Cần đo khe thực tế và lực kẹp trước khi chọn góc đóng cho vật mẫu.
+Khe kẹp lý tưởng bằng `20.4 − 12πg/180` mm, với g tính bằng độ. Khe tại Home bằng 20,4 mm. Firmware mở −35° (27,7 mm) để gắp và thả, giữ phôi 20 mm ở 4° (19,6 mm), giới hạn đóng 6°. Đây là giá trị tính toán. Cần đo khe thực tế và kiểm tra lực kẹp.
 
 ### Kết quả tại Home
 
@@ -49,7 +49,7 @@ Khe kẹp lý tưởng bằng `20.4 − 12πg/180` mm, với g tính bằng đ�
 
 Hướng được biểu diễn bằng Rz(yaw) Ry(pitch) Rx(roll). Góc roll Euler tại Home khác q4 vì còn có góc lắp đặt của các khâu. Độ chính xác số ở đây thuộc mô hình CAD.
 
-[Ma trận tổng quát và kết quả Home](kinematics/Matrices.md) · [Ảnh kết quả MATLAB](kinematics/Kinematics_Matrix/) · [Bảng DH dạng SVG](DH_table/Robot5_DH.svg)
+[Ma trận tổng quát và kết quả Home](kinematics/Matrices.md) · [Ảnh kết quả MATLAB](kinematics/Kinematics_Matrix/)
 
 <a id="dau-noi"></a>
 ## Đấu nối STM32F411 và PCB V2.3
@@ -62,7 +62,7 @@ Trên **PCB**, đầu J1 cấp nguồn và đầu J2 mang năm nhóm chân servo
 | J2 | MG996R | M2 | 4 | PB6 | TIM4 CH1 | −80° đến 30° |
 | J3 | MG996R | M3 | 7 | PB7 | TIM4 CH2 | −50° đến 60° |
 | J4 | MG90S | M4 | 10 | PB8 | TIM4 CH3 | −90° đến 90° |
-| J5 (TCP) | MG90S | M5 | 13 | PB9 | TIM4 CH4 | 0° đến 56° |
+| J5 (TCP) | MG90S | M5 | 13 | PB9 | TIM4 CH4 | −40° đến 6° |
 
 [Sơ đồ nguyên lý](wiring%20diagram/schematic.png) · [Sơ đồ khối PC–camera–STM32](wiring%20diagram/block_diagram_pc_camera_stm32.png)
 
@@ -93,12 +93,15 @@ python -m venv .venv
 .\.venv\Scripts\python.exe sorter.py --camera 0
 ~~~
 
-1. Chọn đúng chỉ số webcam. In [bàn cờ A4](Vision/Camera_A4_20mm.pdf) ở tỷ lệ 100% và đo lại cạnh ô. Làm theo [hướng dẫn hiệu chuẩn](Vision/Huong_dan_Sort6.md).
-2. Dùng ít nhất 10 ảnh bàn cờ hợp lệ, 9 mốc để khớp homography RANSAC và 3 mốc kiểm tra độc lập. Các mốc nằm trên cùng mặt phẳng quan sát với mặt trên vật.
-3. Đo vùng gắp, vị trí ô đặt, độ cao, bán kính vật và góc kẹp trong [station.json](Vision/station.json). Webcam đơn đo XY trên mặt phẳng hiệu chuẩn. Z lấy từ cấu hình.
-4. Màu đỏ, xanh lá, xanh dương hoặc vàng quyết định ô đặt. Nhãn hình dạng bổ sung thông tin quan sát. Phần mềm lọc 7 khung liên tiếp, ghép vật một-một và hủy lệnh khi cảnh thay đổi trước khi gắp.
+Làm theo [hướng dẫn hiệu chỉnh và chạy tự động](Vision/Huong_dan_Auto.md).
 
-Bộ điều khiển thử các phương án hợp lệ và chọn chu trình có thời gian dự kiến ngắn nhất ở từng lượt. Sau DONE, camera so sánh vùng nguồn và đích. Chỉ thử lại khi cảnh nguồn giữ nguyên, đích trống và chưa vượt số lần thử. Kết quả không chắc chắn sẽ dừng chu trình.
+1. `--camera 0`: chụp [bàn cờ A4](Vision/Camera_A4_20mm.pdf), ít nhất 10 ảnh hợp lệ.
+2. `--board boards`: đặt bàn cờ tại vị trí đã biết trên bệ để khớp camera với robot, không cần đo từng mốc.
+3. `--teach`: bấm chuột để lưu điểm đặt cho từng màu.
+4. `--hover`: robot chỉ vào phôi, không gắp.
+5. `--auto`: tự nhận diện, gắp, đặt và kiểm tra bằng camera. Cần `commissioned: true`.
+
+[station.json](Vision/station.json) đang cấu hình cho phôi 20 × 20 × 50 mm trên bệ cao 70 mm. Webcam đơn đo XY, còn Z lấy từ cấu hình. Chu trình có 9 bước. Nếu phôi còn ở chỗ cũ sau khi nâng, hoặc mất kết nối, robot chuyển sang LOCK.
 
 ## STM32CubeIDE
 
@@ -111,7 +114,7 @@ Import [RobotArm_4DOF](stm32%20cubeide/RobotArm_4DOF/) bằng **Existing Project
 | [robot_kin.c](stm32%20cubeide/RobotArm_4DOF/Core/Src/robot_kin.c) | Động học thuận, động học nghịch, giới hạn khớp và khe kẹp |
 | [robot_app.c](stm32%20cubeide/RobotArm_4DOF/Core/Src/robot_app.c) | Nội suy bậc 5, thời gian chuyển động, kiểm tra quỹ đạo và lệnh USB CDC |
 | [robot_hw.c](stm32%20cubeide/RobotArm_4DOF/Core/Src/robot_hw.c) | Điều khiển PWM, giao tiếp và phần cứng |
-| [Firmware BIN](stm32%20cubeide/firmware/RobotArm_4DOF.bin) | Bản biên dịch cho cấu hình STM32F411CEU6 của dự án |
+| [Firmware BIN](stm32%20cubeide/firmware/RobotArm_4DOF.bin) | **Bản SORT6 cũ, không dùng với Vision hiện tại.** Hãy Build từ mã nguồn |
 
 Chu kỳ điều khiển 20 ms. Firmware kiểm tra 49 mẫu trên mỗi đoạn quỹ đạo. Kiểm tra va chạm dùng mô hình hình học gần đúng. Lệnh RDY kiểm tra trạng thái lệnh và xung, không đo trực tiếp góc servo.
 
@@ -126,7 +129,7 @@ Trong thư mục Vision, chạy các lệnh sau với môi trường đã cài t
 .\.venv\Scripts\python.exe test_sorter.py
 ~~~
 
-[Mã mô phỏng firmware trên PC](Tests/test.c) kiểm tra FK/IK, giới hạn, chuyển động và giao thức. Các phép thử ảnh tổng hợp không kiểm chứng khả năng gắp thực tế. Trước khi cho robot chuyển động, kiểm tra chiều servo, giới hạn cơ khí, khoảng hở của bộ kẹp, nguồn cấp, vùng quét và phương án dừng phần cứng.
+Các phép thử ảnh tổng hợp không kiểm chứng khả năng gắp thực tế. Trước khi cho robot chuyển động, kiểm tra chiều servo, giới hạn cơ khí, khoảng hở của bộ kẹp, nguồn cấp, vùng quét và phương án dừng phần cứng.
 
 ## References
 
