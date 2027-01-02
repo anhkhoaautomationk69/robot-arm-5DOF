@@ -1,13 +1,64 @@
 {
   "commissioned": false,
-  "min_area": 1500,
-  "pick_rect": [120,-130,200,0],
-  "pick_z": 80,
-  "object_top": 90,
-  "object_radius": 10,
+  "min_area": 500,
+  "pick_rect": [
+    100,
+    -165,
+    245,
+    185
+  ],
+  "pick_z": 115,
+  "object_top": 120,
+  "object_radius": 15,
   "clearance": 48,
-  "boxes": [],
-  "retries": 1,
-  "grip": {"RED":16,"GREEN":16,"BLUE":16,"YELLOW":16},
-  "bins": {"RED":[[185,70,80]],"GREEN":[[145,105,80]],"BLUE":[[110,150,80]],"YELLOW":[[75,185,80]]}
+  "boxes": [
+    [
+      100,
+      -180,
+      0,
+      260,
+      200,
+      70
+    ]
+  ],
+  "retries": 0,
+  "grip": {
+    "RED": 4.0,
+    "GREEN": 4.0,
+    "BLUE": 4.0,
+    "YELLOW": 4.0
+  },
+  "bins": {},
+  "cube20": true,
+  "jaw_offset_deg": 0,
+  "max_cross_error_mm": 1.5,
+  "board": {
+    "center": [
+      190,
+      15
+    ],
+    "z": 70
+  },
+  "work_area": [
+    85,
+    -165,
+    255,
+    185
+  ],
+  "robot_zone": [
+    0,
+    -40,
+    165,
+    70
+  ],
+  "robot_offset": [
+    0,
+    0
+  ],
+  "reach": [
+    125,
+    240,
+    75
+  ],
+  "max_tilt_deg": 6
 }

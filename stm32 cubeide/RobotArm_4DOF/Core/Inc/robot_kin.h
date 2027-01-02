@@ -25,6 +25,9 @@
 #define PINION_R 6.0f
 #define GAP_HOME 20.4f
 #define GRIP_MAX 56.0f
+/* g<0 opens past Home. CAD rack slot allows -98.7 deg (gap 41.1 mm), PWM -90.
+ * -40 deg = 28.8 mm. Step there by hand first: G -5, -10 ... -35. */
+#define GRIP_MIN (-40.0f)
 #define WRIST_MIN_Z 65.0f
 #define WRIST_D 95.561902626f
 enum { RK_OK=0,RK_E_Q1=1,RK_E_Q2,RK_E_Q3,RK_E_Q4,RK_E_ELBOW,

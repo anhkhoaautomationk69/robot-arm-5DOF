@@ -1,3 +1,5 @@
+> **Tài liệu cũ.** Dùng [Huong_dan_Auto.md](Huong_dan_Auto.md) cho quy trình hiện tại.
+
 # Robot 5 servo • Phân loại bằng webcam cố định
 
 Đã cập nhật RobotArm_4DOF và tạo Vision bên trong dự án. Firmware giữ bảng DH, kênh M1–M5 và USB CDC. Dùng sorter.py cho quy trình mới. Các lệnh V, CP, CH cũ không đi qua bộ lọc, RANSAC và xác nhận của sorter.py. Không chạy đồng thời hai chương trình trên cùng cổng.

@@ -37,7 +37,7 @@ void rk_fk(const float q[4],float g,float p[3]) {
 uint8_t rk_qok(const float q[5]) {
   for(int i=0;i<5;i++) if(!isfinite(q[i])) return RK_E_INVALID;
   for(int i=0;i<4;i++) if(q[i]<low[i]-EPS || q[i]>high[i]+EPS) return i+1;
-  if(q[4]<-EPS || q[4]>GRIP_MAX+EPS || rk_gap(q[4])<0) return RK_E_GRIP;
+  if(q[4]<GRIP_MIN-EPS || q[4]>GRIP_MAX+EPS || rk_gap(q[4])<0) return RK_E_GRIP;
   float u=(E2H+q[1])*D2R, v=(E3H+q[1]+q[2])*D2R;
   float zw=LD1+LA2*sinf(u)+WRIST_D*sinf(v)-LA3*cosf(v);
   float y,z,r=radial(q,&y,&z);

@@ -1,8 +1,11 @@
-"""Run with python test_sorter.py [path-to-host-test.exe]. No camera/board."""
+"""Run with python test_sorter.py. No camera/board."""
 import sys,subprocess
 from sorter import *
 
 cfg=json.loads((ROOT/'station.json').read_text(encoding='utf-8-sig'))
+cfg.update(pick_rect=[120,-130,200,0],pick_z=80,object_top=90,boxes=[],jaw_offset_deg=None,max_cross_error_mm=None,robot_zone=None,  # synthetic test layout
+           bins=dict(RED=[[185,70,80]],GREEN=[[145,105,80]],BLUE=[[110,150,80]],YELLOW=[[75,185,80]]))
+cfg.pop('reach',None);cfg.pop('max_tilt_deg',None)
 cfg['commissioned']=True
 K=np.array([[840.,0,640],[0,850,360],[0,0,1.]])
 D=np.array([-.14,.03,.002,-.001,0.])
@@ -43,14 +46,16 @@ assert verify(before,after,before[0],dst)=='success'
 class Fake:
     count=0
     def cost(self,task,boxes):return 8 if '185.00 70.00' in task else 4
-    def move(self,*args):self.count+=1
+    def move(self,task,boxes,cost,verify_end):
+        self.count+=1
+        require(verify_end(),'Placement uncertain')
 f=Fake()
 assert choose(vision([src,blue]),cfg,f)[3][0]=='BLUE'
 assert choose(vision([src,dst]),cfg,f) is None
-assert cycle(iter([before,before,before,before,before,after]).__next__,cfg,f) and f.count==2
+assert cycle(iter([before,before,after]).__next__,cfg,f) and f.count==1
 f=Fake()
 try:cycle(lambda:before,cfg,f)
-except RuntimeError as e:assert 'limit' in str(e) and f.count==2
+except ValueError as e:assert 'uncertain' in str(e) and f.count==1
 else:raise AssertionError()
 # Two old centres cannot be matched to one new detection.
 refs=[('RED',130.,-60.),('RED',135.2,-60.)]
@@ -67,29 +72,37 @@ except ValueError as e:
 else:
     raise AssertionError('Shared detection accepted before motion')
 print('PASS one-to-one scene matching and pre-motion cancellation')
-print('PASS RANSAC, holdout, HSV, stability, ranking, occupancy, verification, retry cap')
-if len(sys.argv)>1:
-    class Host(Link):
-        def __init__(self):
-            self.proc=subprocess.Popen([sys.argv[1],'sim'],stdin=subprocess.PIPE,stdout=subprocess.PIPE)
-            self.preview=None
-            self.dev=self
-            while True:
-                msg=self.readline()
-                if not msg: raise RuntimeError('Simulator did not start')
-                if msg.strip()==b'SIM_READY':break
-        def write(self,data):
-            self.proc.stdin.write(data)
-            self.proc.stdin.flush()
-        def readline(self):
-            return self.proc.stdout.readline()
-    f=Host()
-    try:
-        f.ask('A','OK servo')
-        assert cycle(iter([before,before,after]).__next__,cfg,f)
-        assert choose(before,dict(cfg,boxes=[[150,-70,65,170,-50,95]]),f) is None
-        assert choose(vision([src,blue]),cfg,f)
-        print('PASS Python -> firmware EST / BOX / O -> DONE -> verification')
-    finally:
-        f.proc.stdin.close()
-        f.proc.wait(timeout=3)
+print('PASS RANSAC, holdout, HSV, stability, ranking, occupancy, verification, no retry')
+
+class Protocol(Link):
+    def __init__(self,fail=-1):
+        self.dev=self
+        self.trace=[]
+        self.fail=fail
+    def write(self,msg):self.trace.append(msg)
+    def confirm(self,step):
+        if self.fail==step:raise InterruptedError
+    def ask(self,cmd,expect,timeout=4):
+        self.trace.append(cmd)
+        if expect!='WAIT ':return expect
+        i=len(self.trace)
+        return f'WAIT {i} {i+100}'
+good=Protocol()
+good.supervise('JOB',range(1,10),5,lambda:True)
+assert good.trace==['JOB']+[f'ACK {i} {i+100}' for i in range(1,10)]
+for i in range(1,11):
+    bad=Protocol(i)
+    try:bad.supervise('JOB',range(1,10),5,lambda:False)
+    except (ValueError,InterruptedError):pass
+    else:raise AssertionError()
+    assert bad.trace[-1]==b'FLT\n' and len(bad.trace)==min(i,9)+1
+print('PASS STEP9 ordered ACKs, refusal at every gate, failed final verification')
+
+class Invalid(Protocol):
+    def ask(self,cmd,expect,timeout=4):return 'WAIT 6 123'
+bad=Invalid()
+try:bad.supervise('JOB',range(1,10),5,lambda:True)
+except ValueError:pass
+else:raise AssertionError('Out of order response accepted')
+assert bad.trace==[b'FLT\n']
+print('PASS reject out of order response')

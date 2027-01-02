@@ -41,8 +41,13 @@
 #define SERVO_PERIOD_US      20000u   /* 50 Hz */
 
 /* ---- minimum durations; actual times planned from joint speed and acceleration ---- */
-#define HAPP        50.0f             /* do cao tiep can / nhac (mm) */
-#define G_OPEN      0.0f              /* tay gap mo */
+#define HAPP        65.0f             /* do cao tiep can / nhac (mm) */
+/* 20 mm stock only. gap = 20.4 - 0.20944*g (mm, deg). Contact at g = 1.91.
+ * Open -35 -> 27.73 mm, hold 4 -> 19.56 mm, limit 6 -> 19.14 mm.
+ * Position limits only, no force feedback. Verify actual travel and heating. */
+#define J5_HOLD_DEG 4.0f
+#define J5_CUBE_LIMIT_DEG 6.0f
+#define G_OPEN      (-35.0f)          /* tay gap mo, rong hon Home */
 #define T_MOVE      0.50f              /* s */
 #define T_LINE      0.45f
 #define T_GRIP      0.40f

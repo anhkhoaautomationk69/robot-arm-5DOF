@@ -1,8 +1,7 @@
 /* Full Robot - 5 Servos. Joint commands are offsets from Isometric Home.
  *  - Quy dao: noi suy QUINTIC tung khop (doan di chuyen tu do) va QUINTIC theo DUONG THANG cua TCP
  *    (IK moi chu ky 20 ms) cho doan ha / nhac / khep / mo - giong robot_arm_pick_place_demo.m.
- *  - Camera: laptop chay camera_detect_color_code_robot.py, gui "V MAU cx cy" -> homography pixel -> mm
- *    -> gap tai z = pickZ, dat vao o cua mau do.
+ *  - Vision STEP9: JOB, HB, ACK step ticket, FLT, RST CLEAR.
  *  - Hieu chuan servo tu dong theo bang DH / CAD: Z (lap tay don o home), I (kiem tra chieu), Y, E.
  *
  * GIAO TIEP: cong COM ao (USB-C BlackPill), moi lenh 1 dong ket thuc bang '\n'.
@@ -13,8 +12,7 @@
  *    X x y z psi g [T]          di den diem TCP (mm, khung {0}) bang IK atan2
  *    L x y z psi g [T]          di THANG den diem TCP (IK moi chu ky)
  *    G g [T]                    chi khep / mo tay gap (TCP dung yen)
- *    O px py pz psP lx ly lz psL gc   gap 1 vat roi dat
- *    P                          chay chuong trinh pick and place (danh sach vat T)
+ *    JOB px py pz psP lx ly lz psL gc   one supervised task
  *    S                          dung khan cap      ?  trang thai
  *    F f                        he so thoi gian (2 = cham gap doi)
  *  HIEU CHUAN THEO BANG DH / CAD (khong can do goc):
@@ -23,7 +21,7 @@
  *    Y k                        dao chieu khop k (tu luu)      E k d   dich home khop k them d do (tu luu)
  *  THU CONG: U k us (xuat thang xung) | C k center usPerDeg dir | K (xem) | W (luu Flash) | R (mac dinh)
  *  DANH SACH VAT: T k px py pz psP lx ly lz psL gc | N n | Q
- *  CAMERA: V MAU cx cy | CP i u v x y | CH | CV | PX u v | ZP z | ZB | B MAU x y z g [dx dy]
+ *  CAMERA: CP i u v x y | CH | CV | PX u v | ZP z | ZB | B MAU x y z g [dx dy]
  *  Tra loi: "OK ..." khi nhan lenh, "DONE" khi xong chuyen dong, "ERR ..." khi loi, "STOP ..." khi dung.
  */
 #include "robot_app.h"
@@ -110,15 +108,15 @@ static void setDefaults(void)
   for (int k = 0; k < 5; k++) { st.center[k] = 1500.0f; st.usPerDeg[k] = 2000.0f / 180.0f; st.dir[k] = DIR_CAD[k]; }
   /* Reachable examples only. Replace with measured workcell points. */
   static const Task def[4] = {
-    {{160,-90,85},0,{145,105,90},0,40},
-    {{185,-45,110},30,{110,150,80},-45,35},
-    {{125,-125,90},-30,{185,70,130},60,45},
-    {{205,0,100},45,{75,185,85},0,30}};
+    {{160,-90,85},0,{145,105,90},0,J5_HOLD_DEG},
+    {{185,-45,110},30,{110,150,80},-45,J5_HOLD_DEG},
+    {{125,-125,90},-30,{185,70,130},60,J5_HOLD_DEG},
+    {{205,0,100},45,{75,185,85},0,J5_HOLD_DEG}};
   st.nTasks = 4;
   for (int i = 0; i < 4; i++) st.task[i] = def[i];
   st.hOk = 0; st.pickZ = 80.0f;
-  static const float b[4][6] = {{185,70,80,16,-30,0},{145,105,80,16,-30,0},
-                                {110,150,80,16,-30,0},{75,185,80,16,-30,0}};
+  static const float b[4][6] = {{185,70,80,J5_HOLD_DEG,-30,0},{145,105,80,J5_HOLD_DEG,-30,0},
+                                {110,150,80,J5_HOLD_DEG,-30,0},{75,185,80,J5_HOLD_DEG,-30,0}};
   memcpy(st.bin, b, sizeof b);
 }
 static uint8_t saveStore(void) { return hw_store_save(&st, sizeof st); }
@@ -131,12 +129,13 @@ static void printErr(uint8_t code)
     case 1: case 2: case 3: case 4: P("q"); PI(code); PL(" vuot gioi han"); break;
     case 5:  PL("khuyu ngoai mien"); break;
     case 6:  PL("co tay duoi 65 mm hoac TCP duoi mat ban"); break;
-    case 7:  PL("g ngoai [0, 56]"); break;
+    case 7:  PL("g ngoai [-40, 56]"); break;
     case 8:  PL("tham so khong hop le"); break;
     case 9:  PL("xung vuot bien hieu chuan"); break;
     case 10: PL("TCP qua gan truc de"); break;
     case 11: PL("ngoai tam voi"); break;
     case 12: PL("COLLISION"); break;
+    case 14: PL("J5 CUBE20 limit 6 deg"); break;
     case 13: PL("NEAR SINGULARITY"); break;
     case 20: PL("servo chua bat (gui A)"); break;
     case 21: PL("dang chuyen dong (gui S de dung)"); break;
@@ -182,15 +181,15 @@ static void detachAll(void) { for (int k = 0; k < 5; k++) setUs(k, 0); attached 
 enum { SEG_NONE, SEG_JOINT, SEG_LINE, SEG_BLEND };
 typedef struct { uint8_t type; float T; float qA[5], qB[5]; float pA[3], pB[3]; float psiA, psiB, gA, gB; } Seg;
 static Seg seg;
-static uint32_t segT0 = 0, lastTick = 0, lastKey = 0;
+static uint32_t segT0 = 0, lastTick = 0;
 static uint8_t keyPrev = 0;
 static float timeScale = 1.0f;
 
 static uint8_t progRun = 0, progMode = 0;              /* 0 = chuong trinh P, 1 = 1 vat (O / V) */
 static Task single;
-static uint8_t progTask = 0, progStep = 0;
+static uint8_t progStep = 0;
 static uint8_t testRun = 0, testIdx = 0;
-static int8_t  pendingBin = -1;
+
 static uint8_t binCount[4] = {0, 0, 0, 0};
 
 static float quintic(float t) { return t * t * t * (10.0f + t * (-15.0f + 6.0f * t)); }
@@ -251,6 +250,26 @@ static int intersects(const float a[3],const float b[3],float r,const KeepOut *b
   }
   return 1;
 }
+/* Jaw block from CAD: normal +-14.7, tool axis -23.2..+15 from TCP, lateral
+ * 22.2 plus rack travel. Inflated 2 mm. Separating-axis test against a box.
+ * A capsule is too coarse here: fingers must work 4 mm above the stand. */
+#define JAW_MARGIN 2.0f
+static int jawHits(const float c[3],float A[3][3],const float h[3],const KeepOut *b)
+{
+  float e[3],t[3];
+  for(int i=0;i<3;i++){e[i]=(b->hi[i]-b->lo[i])/2;t[i]=c[i]-(b->hi[i]+b->lo[i])/2;}
+  for(int i=0;i<3;i++)
+    if(fabsf(t[i])>e[i]+h[0]*fabsf(A[0][i])+h[1]*fabsf(A[1][i])+h[2]*fabsf(A[2][i])) return 0;
+  for(int j=0;j<3;j++)
+    if(fabsf(t[0]*A[j][0]+t[1]*A[j][1]+t[2]*A[j][2])>
+       h[j]+e[0]*fabsf(A[j][0])+e[1]*fabsf(A[j][1])+e[2]*fabsf(A[j][2])) return 0;
+  for(int i=0;i<3;i++) for(int j=0;j<3;j++){
+    int i1=(i+1)%3,i2=(i+2)%3,j1=(j+1)%3,j2=(j+2)%3;
+    float r=e[i1]*fabsf(A[j][i2])+e[i2]*fabsf(A[j][i1])+h[j1]*fabsf(A[j2][i])+h[j2]*fabsf(A[j1][i]);
+    if(fabsf(t[i2]*A[j][i1]-t[i1]*A[j][i2])>r+1e-4f) return 0;
+  }
+  return 1;
+}
 static int collision(const float q[5])
 {
   const KeepOut base={{-65,-65,0},{65,65,65}};
@@ -265,13 +284,27 @@ static int collision(const float q[5])
     p[2][k]=p[3][k]-(LD4-WRIST_D)*axis[k];
     p[3][k]+=15*axis[k]; /* include fingertips */
   }
+  /* DH frame 4: x = jaw closing direction, z = tool axis */
+  float roll=(ROLL_HOME+q[3])*D2R,cr=cosf(roll),sr=sinf(roll);
+  float F[3]={sinf(v)*c,sinf(v)*s,-cosf(v)},Y[3]={-s,c,0},A[3][3],jc[3],low;
+  for(int k=0;k<3;k++){
+    A[0][k]=F[k]*cr+Y[k]*sr; A[1][k]=Y[k]*cr-F[k]*sr; A[2][k]=axis[k];
+    jc[k]=p[3][k]-19.1f*axis[k];
+  }
+  const float half[3]={22.2f+PINION_R*fabsf(q[4])*D2R+JAW_MARGIN,14.7f+JAW_MARGIN,19.1f+JAW_MARGIN};
+  low=jc[2]; for(int j=0;j<3;j++) low-=half[j]*fabsf(A[j][2]);
+  if(low<=0 || jawHits(jc,A,half,&base)) return 1;
+  for(unsigned j=0;j<obstacleCount;j++) if(jawHits(jc,A,half,&obstacles[j])) return 1;
+  /* wrist housing ends 24.2 mm behind TCP */
+  float hs[3]; for(int k=0;k<3;k++) hs[k]=p[3][k]-39.2f*axis[k];
   const float radius[3]={25,24,30};
   for(int i=0;i<3;i++){
     float r=radius[i]+3;
-    if(fminf(p[i][2],p[i+1][2])<=r) return 1;
-    if(i && intersects(p[i],p[i+1],r,&base)) return 1;
+    const float *end=i==2?hs:p[i+1];
+    if(fminf(p[i][2],end[2])<=r) return 1;
+    if(i && intersects(p[i],end,r,&base)) return 1;
     for(unsigned j=0;j<obstacleCount;j++)
-      if(intersects(p[i],p[i+1],r,&obstacles[j])) return 1;
+      if(intersects(p[i],end,r,&obstacles[j])) return 1;
   }
   /* Tool vs upper arm. Bound missed distance between 10 mm samples. */
   for(int j=0;j<=11;j++){
@@ -338,6 +371,8 @@ static uint8_t evalChecked(const Seg *s, float tau, float q[5], float *scale)
     if (e) return e;
     q[4] = g;
   }
+  /* Enforce on all planned motion, including legacy tasks from Flash. */
+  if (q[4]>J5_CUBE_LIMIT_DEG+1e-5f) return 14;
   uint8_t status = rk_qok(q);
   if (status) return status;
   if (collision(q)) return 12;
@@ -394,7 +429,6 @@ static uint8_t checkSeg(Seg *s)
   if (!isfinite(s->T) || s->T>600.f) return RK_E_INVALID;
   return RK_OK;
 }
-static const Task *curTask(void) { return progMode ? &single : &st.task[progTask]; }
 static uint8_t nTaskRun(void)    { return progMode ? 1 : st.nTasks; }
 
 static uint8_t checkProgram(uint8_t *badTask, uint8_t *badStep)   /* kiem tra TOAN BO truoc khi chay */
@@ -403,6 +437,9 @@ static uint8_t checkProgram(uint8_t *badTask, uint8_t *badStep)   /* kiem tra TO
   Seg s; float total=0; planTime=0;
   for (uint8_t t = 0; t < nTaskRun(); t++) {
     const Task *tk = progMode ? &single : &st.task[t];
+    if (tk->gClose>J5_CUBE_LIMIT_DEG) {
+      *badTask=t+1; *badStep=3; return 14;
+    }
     for (uint8_t i = 0; i < 8; i++) {
       *badTask = (uint8_t)(t + 1); *badStep = (uint8_t)(i + 1);
       uint8_t e = makeStep(tk, i, qS, &s); if (e) return e;
@@ -421,8 +458,82 @@ static void startSeg(const Seg *s) { seg = *s; segT0 = hw_millis(); }  /* dung l
 
 static void stopAll(const char *why)
 {
-  seg.type = SEG_NONE; progRun = 0; testRun = 0; pendingBin = -1;
+  seg.type = SEG_NONE; progRun = 0; testRun = 0;
   P("STOP "); PL(why);
+}
+
+
+/* A commanded endpoint is not evidence of physical completion. Each step
+ * holds its last PWM until the operator confirms that specific endpoint. */
+enum { IDLE9, MOVING9, WAIT9, LOCK9, RESET9 };
+static uint8_t guard, step9;
+static uint32_t beat9, wait9, ticket9;
+static float safeZ;          /* lift height of the running job, 0 = none */
+static uint8_t resetPhase;   /* 0 lift, 1 arm Home with jaws held, 2 jaws to Home */
+static void fault9(const char *why)
+{
+  guard=LOCK9;homePending=0;
+  stopAll(why);
+}
+static int armHome9(void)   /* J1..J4 only, jaws may still hold the part */
+{
+  for(int i=0;i<4;i++)
+    if (!isfinite(qCur[i]) || fabsf(qCur[i])>.001f || usOut[i]!=toMicros(i,0)) return 0;
+  return attached && validHome(&st);
+}
+static int atHome9(void)
+{
+  if (!attached || !validHome(&st)) return 0;
+  for(int i=0;i<5;i++)
+    if (!isfinite(qCur[i]) || fabsf(qCur[i])>.001f || usOut[i]!=toMicros(i,0)) return 0;
+  return 1;
+}
+static void watch9(void)
+{
+  uint32_t now=hw_millis();
+  if (guard==IDLE9 || guard==LOCK9) return;
+  if (now-beat9>900u) fault9("LOCK link timeout");
+  else if (guard==WAIT9 && now-wait9>30000u) fault9("LOCK confirmation timeout");
+}
+static void arrived9(void)
+{
+  for(int k=0;k<5;k++) {
+    if (usOut[k]!=toMicros(k,qCur[k])) {fault9("LOCK PWM mismatch");return;}
+  }
+  if (step9==0 ? !armHome9() : step9==9 && !atHome9()) {fault9("LOCK home");return;}
+  seg.type=SEG_NONE;guard=WAIT9;wait9=hw_millis();
+  ticket9=ticket9%999999u+1;
+  P("WAIT ");PI(step9);PC(' ');PI(ticket9);PL("");
+}
+/* Recovery never releases the part on the way. Straight up first, then J1..J4
+ * Home with the commanded jaw angle kept. Jaws move only after ACK 0. */
+static uint8_t resetMove(uint8_t phase)
+{
+  Seg s={0};
+  float p[3]; rk_fk(qCur,qCur[4],p);
+  if (phase==0 && p[2]>=safeZ-1.0f) phase=1;
+  if (phase==0) {
+    float up[3]={p[0],p[1],safeZ};
+    lineSeg(&s,p,up,qCur[3],qCur[3],qCur[4],qCur[4],1.0f);
+  } else {
+    homeSeg(&s,qCur,phase==1?2.0f:1.0f);
+    if (phase==1) s.qB[4]=qCur[4];
+  }
+  if (checkSeg(&s)) return 0;
+  resetPhase=phase;step9=0;guard=RESET9;beat9=hw_millis();startSeg(&s);
+  return 1;
+}
+static void advance9(void)
+{
+  if (step9==0) { if (!resetMove(2)) fault9("LOCK jaw path"); return; }
+  if (step9==9) { guard=IDLE9;progRun=0;safeZ=0;PL("DONE");return; }
+  Seg next={0};
+  progStep=step9++;
+  if (step9==9) homeSeg(&next,qCur,T_MOVE);
+  else if (makeStep(&single,progStep,qCur,&next)) {fault9("LOCK IK");return;}
+  /* Recheck from actual last command, never from a skipped waypoint. */
+  if(checkSeg(&next)) {fault9("LOCK path");return;}
+  guard=MOVING9;beat9=hw_millis();startSeg(&next);
 }
 
 /* ---- lenh I: kiem tra chieu tung khop ---- */
@@ -433,7 +544,7 @@ static void printTestMsg(int k)
     case 1: PL("KHOP 2 (vai, M2) +20 do: goc canh tay tren TANG tu 114 do (khuyu lui va ha)"); break;
     case 2: PL("KHOP 3 (khuyu, M3) +20 do: cang tay NANG tuong doi voi canh tay tren"); break;
     case 3: PL("KHOP 4 (co tay, M4) +20 do: tay gap xoay THEO kim dong ho khi nhin tu co tay ra dau ngon"); break;
-    default: PL("KHOP 5 (kep, M5) +20 do: hai ngon phai KHEP LAI"); break;
+    default: PL("KHOP 5 (kep, M5) +6 do: hai ngon phai KHEP LAI"); break;
   }
 }
 static uint8_t testNext(void)
@@ -442,7 +553,7 @@ static uint8_t testNext(void)
   Seg s; memset(&s, 0, sizeof s);
   s.type = SEG_JOINT; s.T = (testIdx == 0) ? 2.0f : 1.5f;
   for (int j = 0; j < 5; j++) { s.qA[j] = qCur[j]; s.qB[j] = 0.0f; }
-  if (testIdx > 0 && (testIdx % 2) == 1) { int k = (testIdx - 1) / 2; s.qB[k] = 20.0f; printTestMsg(k); }
+  if (testIdx > 0 && (testIdx % 2) == 1) { int k = (testIdx - 1) / 2; s.qB[k] = k==4 ? J5_CUBE_LIMIT_DEG : 20.0f; printTestMsg(k); }
   uint8_t e = checkSeg(&s);
   if (e) { printErr(e); return 0; }
   startSeg(&s); testIdx++;
@@ -457,7 +568,7 @@ static void tick(void)
   if (tau > 1.0f) tau = 1.0f;
   float q[5];
   uint8_t e = evalSeg(&seg, tau, q);
-  if (e) { printErr(e); stopAll("loi quy dao"); return; }
+  if (e) { printErr(e); if(guard!=IDLE9) fault9("LOCK path"); else stopAll("loi quy dao"); return; }
   memcpy(qCur, q, sizeof q);
   writeServos();
   TEST_HOOK(qCur);
@@ -471,38 +582,34 @@ static void tick(void)
     }
     return;
   }
-  if (!progRun) { seg.type = SEG_NONE; PL("DONE"); return; }
-  Seg s; float qS[5]; memcpy(qS, qCur, sizeof qS);
-  progStep++;
-  if (progStep >= 8) { progStep = 0; progTask++; }
-  if (progTask < nTaskRun()) {
-    if (progStep == 0) { P("VAT "); PI(progTask + 1); PL(""); }
-    if ((e = makeStep(curTask(), progStep, qS, &s))) { printErr(e); stopAll("loi IK"); return; }
-    s.T=durations[8*progTask+progStep]; startSeg(&s);
-  } else if (progTask == nTaskRun()) {
-    homeSeg(&s, qS, durations[8*progTask]); startSeg(&s); progTask++;                 /* ve home */
-  } else {
-    seg.type = SEG_NONE; progRun = 0;
-    if (pendingBin >= 0) { binCount[pendingBin]++; pendingBin = -1; }
-    PL("DONE");
+  if (guard==RESET9 && resetPhase==0) {
+    if (!resetMove(1)) fault9("LOCK unsafe Home path");
+    return;
   }
+  if (guard==RESET9 && resetPhase==2) {
+    seg.type=SEG_NONE;
+    if (!atHome9()) {fault9("LOCK home");return;}
+    guard=IDLE9;progRun=0;safeZ=0;PL("RESET DONE");return;
+  }
+  if (guard==MOVING9 || guard==RESET9) {arrived9();return;}
+  seg.type=SEG_NONE;PL("DONE");
 }
 
-static uint8_t runProgram(uint8_t mode)
+static void startJob9(void)
 {
-  if (!attached) { printErr(20); return 0; }
-  if (seg.type != SEG_NONE) { printErr(21); return 0; }
-  progMode = mode;
-  if (nTaskRun() == 0) { printErr(22); return 0; }
-  uint8_t bt = 0, bs = 0, e = checkProgram(&bt, &bs);
-  if (e) { P("Vat "); PI(bt); P(", buoc "); PI(bs); P(": "); printErr(e); return 0; }
-  progTask = 0; progStep = 0; progRun = 1;
-  Seg s; e = makeStep(curTask(), 0, qCur, &s);
-  if (e) { printErr(e); progRun = 0; return 0; }
-  s.T=durations[0];
-  PL("OK"); PL("VAT 1");
-  startSeg(&s);
-  return 1;
+  if (!atHome9() || single.gClose<=0 || single.gClose>J5_CUBE_LIMIT_DEG) {
+    fault9("LOCK check CAD home and grip");return;
+  }
+  progMode=1;progStep=0;
+  uint8_t bt=0,bs=0;
+  uint8_t e=checkProgram(&bt,&bs);
+  Seg first={0};
+  if(e || makeStep(&single,0,qCur,&first)) {
+    P("REJECT ");PI(e);PC(' ');PI(bs);PL("");fault9("LOCK preflight");return;
+  }
+  first.T=durations[0];step9=1;progRun=1;
+  safeZ=fmaxf(single.pick[2],single.place[2])+HAPP;
+  guard=MOVING9;beat9=hw_millis();startSeg(&first);
 }
 
 static void runSingle(Seg *s)                         /* 1 doan don (J X L G H) */
@@ -575,32 +682,6 @@ static void printCam(void)
   }
 }
 
-static uint8_t visionPick(const char *col, float u, float v)
-{
-  if (seg.type != SEG_NONE) { printErr(21); return 0; }
-  int ci = colorIndex(col);
-  if (ci < 0) { printErr(23); return 0; }
-  if (!st.hOk) { printErr(24); return 0; }
-  float x, y; pxToMm(u, v, &x, &y);
-  if (!isfinite(x) || !isfinite(y) || hypotf(x,y)>300) { printErr(11); return 0; }
-  for (int b = 0; b < 4; b++)                         /* vat dang nam trong o dat -> bo qua */
-    for (int j = 0; j <= binCount[b]; j++) {
-      float bx = st.bin[b][0] + j * st.bin[b][4], by = st.bin[b][1] + j * st.bin[b][5];
-      if (hypotf(x - bx, y - by) < 35.0f) { printErr(25); return 0; }
-    }
-  single.pick[0] = x; single.pick[1] = y; single.pick[2] = st.pickZ; single.psiPick = 0;
-  single.place[0] = st.bin[ci][0] + binCount[ci] * st.bin[ci][4];
-  single.place[1] = st.bin[ci][1] + binCount[ci] * st.bin[ci][5];
-  single.place[2] = st.bin[ci][2]; single.psiPlace = 0; single.gClose = st.bin[ci][3];
-  P("VAT "); P(COLOR_NAME[ci]);
-  P(" pixel ("); PF(u, 0); PC(','); PF(v, 0);
-  P(") -> robot ("); PF(x, 1); PC(','); PF(y, 1);
-  P(") -> dat ("); PF(single.place[0], 1); PC(','); PF(single.place[1], 1); PL(")");
-  if (!runProgram(1)) return 0;
-  pendingBin = (int8_t)ci;
-  return 1;
-}
-
 /* ============================== LENH ============================== */
 static char  lineBuf[128]; static uint16_t lineLen = 0; static uint8_t overflow = 0;
 static float arg[12]; static uint8_t nArg = 0;
@@ -651,9 +732,9 @@ static void printMap(void)
 
 static void printHelp(void)
 {
-  PL("Lenh: M MAP RDY EST BOX CLR A D H J X L G O P S ? F | hieu chuan DH: Z I Y E | thu cong: U C K W R | T N Q | camera: V B CP CH CV PX ZP ZB");
-  PL("CAD status | CAD SAVE [-1/+1] after physical alignment | CAD OFF | S cancels startup");
-  PL("Vi du: A | H | J 20 10 -10 -30 0 | X 160 -90 135 0 0 | O 160 -90 85 0 145 105 90 0 40 | P");
+  PL("STEP9: RDY EST BOX CLR JOB HB ACK FLT S ? | LOCK: RST CLEAR | D 5 jaw off | D all off");
+  PL("Manual: A D H J X L G I F MAP K | CAD SAVE after physical alignment");
+  PL("Each WAIT needs operator confirmation. P/V/O disabled. KEY stops only.");
 }
 
 static void handleCam(const char *w, char *rest)      /* V, B, CP, CH, CV, PX, ZP, ZB */
@@ -667,7 +748,7 @@ static void handleCam(const char *w, char *rest)      /* V, B, CP, CH, CV, PX, Z
     if (w[0] == 'V') {
       if (nArg < 2) { printErr(22); return; }
       if (!attached) { printErr(20); return; }
-      visionPick(col, arg[0], arg[1]);
+      PL("ERR use supervised JOB");
     } else {
       int ci = colorIndex(col);
       if (ci < 0 || nArg < 4) { printErr(ci < 0 ? 23 : 22); return; }
@@ -768,6 +849,29 @@ static void handle(char *line)
   char word[4] = {0}; int n = 0;
   while (line[n] && line[n] != ' ' && line[n] != ',' && n < 3) { word[n] = (char)toupper((unsigned char)line[n]); n++; }
   char *rest = line + n;
+  watch9();
+  if (!strcmp(line,"FLT")) {fault9("LOCK host");return;}
+  if (guard==LOCK9) {
+    if (!strcmp(line,"RST CLEAR") && attached && validHome(&st)) {
+      if (!resetMove(0)) PL("STOP LOCK unsafe Home path");
+      return;
+    }
+    if (!strcmp(line,"D 5")) {setUs(4,0);PL("LOCK J5 OFF");return;}   /* stalled jaw, part may fall */
+    if (!strcmp(line,"D")) {detachAll();PL("LOCK SERVO OFF - power cycle to restart");return;} /* arm drops */
+    if (strcmp(line,"HB")) PL("STOP LOCK inspect before RST CLEAR");
+    return;
+  }
+  if (guard!=IDLE9) {
+    if (!strcmp(line,"HB")) {beat9=hw_millis();return;}
+    if (guard==WAIT9 && !strcmp(word,"ACK") && parseArgs(rest) && nArg==2 &&
+        arg[0]==step9 && arg[1]==ticket9 && hw_millis()-wait9>=300u) {
+      advance9();return;
+    }
+    fault9("LOCK stopped or invalid sequence");return;
+  }
+  if (!strcmp(line,"HB")) return;
+  if (!strcmp(word,"ACK")) {fault9("LOCK stale ACK");return;}
+
   if (seg.type!=SEG_NONE && strcmp(word,"S") && strcmp(word,"D") &&
       strcmp(word,"MAP") && strcmp(word,"M") && strcmp(word,"K")) {printErr(21);return;}
   if (!strcmp(word,"CAD")) {cadCommand(rest);return;}
@@ -776,11 +880,13 @@ static void handle(char *line)
     if (strcmp(word,"D") && strcmp(word,"S")) {PL("STOP CAD AUTO cancelled; resend command");return;}
   }
   if (!strcmp(word,"RDY") && !*rest) {
-    if (!attached) {printErr(20);return;}
-    for(int j=0;j<5;j++){
-      if(fabsf(qCur[j])>0.05f || usOut[j]!=toMicros(j,qCur[j])){printErr(22);return;}
-    }
-    PL("READY SORT6");return;
+    if(!atHome9()) {PL("ERR confirm CAD Home and PWM");return;}
+    PL("READY STEP9");return;
+  }
+  if (!strcmp(word,"JOB")) {
+    if(!parseArgs(rest) || nArg!=9){fault9("LOCK invalid job");return;}
+    single=(Task){{arg[0],arg[1],arg[2]},arg[3],{arg[4],arg[5],arg[6]},arg[7],arg[8]};
+    startJob9();return;
   }
   if (!strcmp(word,"CLR") && !*rest) {obstacleCount=0;PL("CLEARED");return;}
   if (!strcmp(word,"BOX")) {
@@ -836,13 +942,7 @@ static void handle(char *line)
       for (int k=0; k<5; ++k) s.qA[k]=s.qB[k]=qCur[k];
       s.qB[4]=arg[0];
       runSingle(&s); break; }
-    case 'O':
-      if (seg.type != SEG_NONE) { printErr(21); break; }
-      if (nArg < 9) { printErr(22); break; }
-      for (int k = 0; k < 3; k++) { single.pick[k] = arg[k]; single.place[k] = arg[4 + k]; }
-      single.psiPick = arg[3]; single.psiPlace = arg[7]; single.gClose = arg[8];
-      runProgram(1); break;
-    case 'P': runProgram(0); break;
+    case 'O': case 'P': PL("ERR use supervised JOB");break;
     case 'F':
       if(nArg && (arg[0]<1 || arg[0]>10)){printErr(22);break;}
       if(nArg) { timeScale = arg[0]; }
@@ -852,6 +952,9 @@ static void handle(char *line)
       int k = (int)arg[0] - 1; int us = (int)arg[1];
       if (us < SERVO_US_MIN) us = SERVO_US_MIN;
       if (us > SERVO_US_MAX) us = SERVO_US_MAX;
+      /* Raw J5 calibration remains available before confirming CAD Home. */
+      if (k==4 && validHome(&st) &&
+          st.dir[4]*(us-(int)toMicros(4,J5_CUBE_LIMIT_DEG))>0) {printErr(14);break;}
       stopAll("hieu chuan");
       setUs(k, (uint16_t)us);
       P("OK servo "); PI(k + 1); P(" = "); PI(us); PL(" us");
@@ -936,9 +1039,10 @@ void Robot_Init(void)
 
 void Robot_Loop(void)
 {
+  watch9();
   int ch;
   while ((ch = hw_getc()) >= 0) {
-    if (ch == '\n' || ch == '\r') { if (overflow) {overflow=0;lineLen=0;printErr(22);} else if (lineLen) { lineBuf[lineLen] = 0; handle(lineBuf); lineLen = 0; } }
+    if (ch == '\n' || ch == '\r') { if (overflow) {if(guard!=IDLE9)fault9("LOCK overflow");overflow=0;lineLen=0;printErr(22);} else if (lineLen) { lineBuf[lineLen] = 0; handle(lineBuf); lineLen = 0; } }
     else if (lineLen < sizeof(lineBuf) - 1u) lineBuf[lineLen++] = (char)ch;
     else overflow=1;
   }
@@ -947,13 +1051,13 @@ void Robot_Loop(void)
   if (homePending && key) {
     homePending=0;keyPrev=1;PL("STOP CAD AUTO cancelled by KEY");
   }
-  if (key && !keyPrev && hw_millis() - lastKey > 300u) {   /* nut KEY vua nhan: chay chuong trinh P / dung */
-    lastKey = hw_millis();
-    if (seg.type != SEG_NONE) stopAll("nut KEY");
-    else { if (attached) runProgram(0); }
+  if (key && !keyPrev) {
+    if(guard!=IDLE9) fault9("LOCK KEY");
+    else if(seg.type!=SEG_NONE) stopAll("KEY");
   }
   keyPrev = key;
 #endif
+  watch9();
   uint32_t now = hw_millis();
   if (homePending && (uint32_t)(now-homeStart)>=ROBOT_HOME_DELAY_MS) {
     homePending=0;

@@ -5,6 +5,11 @@ import numpy as np
 from sorter import detect,stable,choose,ROOT
 
 cfg=json.loads((ROOT/'station.json').read_text(encoding='utf-8-sig'))
+cfg.update(pick_rect=[120,-130,200,0],pick_z=80,object_top=90,boxes=[],jaw_offset_deg=None,max_cross_error_mm=None,robot_zone=None,  # synthetic test layout
+           bins=dict(RED=[[185,70,80]],GREEN=[[145,105,80]],BLUE=[[110,150,80]],YELLOW=[[75,185,80]]))
+cfg.pop('reach',None);cfg.pop('max_tilt_deg',None)
+cube_cfg=cfg
+cfg=dict(cfg,cube20=False,object_radius=10,grip=cfg['grip'].copy())
 cfg['grip']['RED']=16  # synthetic fixture only
 K=np.array([[900.,0,640],[0,900.,360],[0,0,1]])
 cal=dict(K=K,D=np.zeros(5),H=np.array([[.2,0,32],[0,-.2,12],[0,0,1.]]),
@@ -49,7 +54,7 @@ class Stub:
     def cost(self,task,boxes): return 2
 task=choose(scene,cfg,Stub())[1].split()
 assert float(task[2])==cfg['pick_z'] and float(task[3])==0
-assert run(image((60,60)))[1]['status']=='TOO WIDE'
+assert run(image((74,74)))[1]['status']=='TOO WIDE'
 assert run(image((60,60)))[0] is None
 assert run(image((70,20)))[1]['status']=='CHECK RADIUS'
 assert run(image('circle'),dict(cal,hull=np.float32([[155,-120],[280,-120],[280,0],[155,0]])))[0] is None
@@ -64,3 +69,19 @@ scene,obj=run(frame,dict(cal,H=cv.getPerspectiveTransform(pix,xy)),strict=False)
 assert obj['shape']=='SQUARE' and abs(obj['width']-12)<.4
 assert scene[0][0]=='BLUE' and np.linalg.norm(np.array(scene[0][1:])-[160,-60])<.2
 print('PASS shapes, colour, calibrated size and centroid, XYZ, guard conditions, perspective')
+
+# 20 mm cube. Jaw alignment fixture is synthetic, not real calibration.
+import math
+cfg=cube_cfg
+assert run(image((50,50)))[0] is None
+cfg['jaw_offset_deg']=math.degrees(math.asin(15.000030895/math.hypot(160,60))-math.atan2(-60,160))
+cfg['max_cross_error_mm']=.10
+scene,obj=run(image((50,50)))
+assert scene and obj['status']=='',obj
+assert choose(scene,cfg,Stub())[1].endswith(' 4.00')
+cfg['jaw_offset_deg']+=2
+assert run(image((50,50)))[1]['status']==''
+cfg['jaw_offset_deg']+=38
+assert run(image((50,50)))[1]['status'].startswith('ROTATE')
+assert run(image('circle'))[0] is None
+print('PASS cube20 jaw limit, missing alignment, aligned and rotated samples')
